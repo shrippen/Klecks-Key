@@ -1,15 +1,8 @@
 """The render loop's parts in CorridorKey's own Python, on the CPU and without the model. Skipped when it is not set up."""
 
 import json
-import os
-import subprocess
-from pathlib import Path
 
-import pytest
-
-INSTALL = Path(os.environ.get("CORRIDORKEY_DIR") or Path.home() / ".local/share/klecks/corridorkey")
-PYTHON = INSTALL / ".venv/bin/python"
-LOOP = Path(__file__).parents[1] / "klecks_key"
+from install import needs_install, python
 
 VIEWS_SCRIPT = """
 import json, numpy as np, torch
@@ -90,17 +83,9 @@ for name, level in (("nobody", 0), ("someone", 255)):
 print(json.dumps(found))
 """
 
-needs_install = pytest.mark.skipif(not PYTHON.exists(), reason="CorridorKey is not set up")
-
-
-def _python_with_loop(code: str, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONPATH": f"{INSTALL}{os.pathsep}{LOOP}", "PYTHONDONTWRITEBYTECODE": "1", "CORRIDORKEY_DIR": str(INSTALL)}
-    return subprocess.run([PYTHON, "-c", code, *args], capture_output=True, text=True, env=env, timeout=300)
-
-
 @needs_install
 def test_views_equal_corridorkeys_on_a_ramp_below_zero_and_above_one():
-    done = _python_with_loop(VIEWS_SCRIPT)
+    done = python("-c", VIEWS_SCRIPT)
     assert done.returncode == 0, done.stderr
 
     found = json.loads(done.stdout.strip().splitlines()[-1])
@@ -112,7 +97,7 @@ def test_views_equal_corridorkeys_on_a_ramp_below_zero_and_above_one():
 @needs_install
 def test_an_empty_matte_is_not_carried_on():
     """Windows 0 to 8 and 4 to 12: the first one's matte is the hint for frames 4 to 7, when it shows someone."""
-    done = _python_with_loop(CARRY_SCRIPT)
+    done = python("-c", CARRY_SCRIPT)
     assert done.returncode == 0, done.stderr
 
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {"nobody": [-1.0] * 8, "someone": [0.95] * 4 + [0.0] * 4}
@@ -121,7 +106,7 @@ def test_an_empty_matte_is_not_carried_on():
 @needs_install
 def test_a_hint_that_shows_nobody_is_none(tmp_path):
     """A keying resumed at an empty frame gets that frame's kept alpha as its hint."""
-    done = _python_with_loop(FIRST_HINT_SCRIPT, str(tmp_path))
+    done = python("-c", FIRST_HINT_SCRIPT, str(tmp_path))
     assert done.returncode == 0, done.stderr
 
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {"nobody": -1.0, "someone": 0.95}

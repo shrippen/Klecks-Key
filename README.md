@@ -29,8 +29,9 @@ used here.
 
 ## What is here
 
-`ARCHITECTURE.md` says what each file is for. Today that is the render loop (`klecks_key/render.py`), talked to through
-pipes (`klecks_key/protocol.py`); the service on a socket follows.
+`ARCHITECTURE.md` says what each file is for, `PROTOCOL.md` how a program asks for a key; `klecks_key/example.py` is one.
+The first program that asks starts the service (`~/.local/bin/klecks-key`), one per user. It leaves the card after 5
+minutes without work and ends after 30. `klecks-key --fake` runs it without model and card.
 
 ## Versions
 
@@ -44,4 +45,5 @@ pipes (`klecks_key/protocol.py`); the service on a socket follows.
 uv run --no-project --python 3.12 --with pytest --with numpy pytest
 ```
 
-Tests that need CorridorKey run in its own Python and skip themselves when it is not set up. None needs the card.
+Tests that need CorridorKey run in its own Python and skip themselves when it is not set up. `tests/test_card.py` runs
+the model (three minutes, 10 GB free on the card) and skips itself when there is less room.

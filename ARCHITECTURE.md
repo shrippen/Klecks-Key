@@ -106,9 +106,6 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 
 ## Known deviations
 
-- The service is not here yet: `PROTOCOL.md`, `link.py`, `service.py`, `serve.py`, `keeper.py`, `fake.py`,
-  `example.py` and their tests come with the next PR. Until then `setup.sh` writes a starter for a `serve.py`
-  that does not exist. (Not in `AUDIT.md`.)
 - `render.py` can still be started on its own and talked to through pipes (`main`, the two pipe threads, the
   progress lines, `protocol.py`), for Klecks' driver before it speaks to the service. When the driver does, that
   entry and `protocol.py` go; the names of the two outputs (`Output`, `RGB`) move into `render.py`. (Not in
