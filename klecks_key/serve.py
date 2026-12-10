@@ -1,0 +1,74 @@
+"""The keying service: CorridorKey 2.0 kept loaded for every program of the user that asks.
+
+Runs in CorridorKey's own Python: `python serve.py`, started by the first client that finds nobody listening on the
+socket. One per user: a second one ends at once. Who gets the card when is in `service.py`, the model in `keeper.py`,
+what is said on the socket in `link.py`.
+"""
+
+import fcntl
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+FOLDER = "klecks-key"
+SOCKET = "key.sock"
+LOCK = "key.lock"
+CARD_LOCK = "card.lock"
+FAKE = "--fake"  # no model, no card: for developing a client
+INSTALL_ENV = "CORRIDORKEY_DIR"
+INSTALL = Path(os.environ.get(INSTALL_ENV) or Path.home() / ".local" / "share" / "klecks" / "corridorkey")
+
+
+def folder() -> Path:
+    """The user's own folder for the socket; nobody else can enter it."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base:
+        sys.exit("XDG_RUNTIME_DIR is not set")
+    path = Path(base) / FOLDER
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def commit() -> str:
+    found = subprocess.run(["git", "-C", INSTALL, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return found.stdout.strip()
+
+
+def main() -> None:
+    place = folder()
+    lock = open(place / LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return  # another one serves
+
+    path = place / SOCKET
+    path.unlink(missing_ok=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    path.chmod(0o600)
+    listener.listen()  # now: an early client waits for the hello instead of being turned away
+
+    os.environ.setdefault(INSTALL_ENV, str(INSTALL))
+    sys.path.insert(0, str(INSTALL))
+    # Late: torch takes seconds, and a second service must not wait for it.
+    import link
+    import plan
+    from service import CardLock, Service
+
+    if FAKE in sys.argv[1:]:
+        from fake import FakeKeyer as Keyer
+    else:
+        from keeper import Keeper as Keyer
+
+    hello = {"service": link.SERVICE_VERSION, "loop": plan.LOOP_VERSION, "commit": commit()}
+    try:
+        Service(Keyer(), hello, CardLock(place / CARD_LOCK)).run(listener)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

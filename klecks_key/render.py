@@ -300,7 +300,11 @@ class Loop:
                 picture = pixels[0][..., RGB_ORDER[pixels.shape[-1]]]
                 self.results.put((t, protocol.Output[name.upper()], picture))
             self.done += 1
-            say(**{protocol.KEY_PHASE: protocol.PHASE_FRAMES, protocol.KEY_DONE: self.done, protocol.KEY_TOTAL: self.total})
+            self.report()
+
+    def report(self) -> None:
+        """A frame is done: the pipe entry's progress line."""
+        say(**{protocol.KEY_PHASE: protocol.PHASE_FRAMES, protocol.KEY_DONE: self.done, protocol.KEY_TOTAL: self.total})
 
 
 def main() -> int:

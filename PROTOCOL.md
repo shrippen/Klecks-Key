@@ -1,0 +1,113 @@
+# The keying service's protocol, version 1
+
+A process per user keeps CorridorKey 2.0 loaded and keys for every program of that user. Constants and framing:
+`klecks_key/link.py`. A client in 30 lines: `klecks_key/example.py`. Without a card: `klecks-key --fake` (green is
+background).
+
+## Finding it
+
+| What | Where |
+|---|---|
+| Socket (unix, stream) | `$XDG_RUNTIME_DIR/klecks-key/key.sock` |
+| Starter | `~/.local/bin/klecks-key` |
+| Lock of the card | `$XDG_RUNTIME_DIR/klecks-key/card.lock` |
+
+Connect. If nobody listens, run the starter detached (`setsid --fork`) and try again: the socket is there in under a
+second, the hello after torch is imported (seconds, on a busy disk a minute). Two starters at once are no problem, the
+second service leaves. Without a job for 5 minutes the model leaves the card, after 30 minutes the service ends: expect a
+hang-up on an old connection and connect again.
+
+## Messages
+
+    4 bytes: size of the head | 8 bytes: size of the pixels | head: JSON object, UTF-8 | pixels
+
+Sizes are unsigned and little endian; a head has at most 64 KiB, pixels at most 2 GiB. The service speaks first:
+
+    {"service": 1, "loop": 2, "commit": "485f5e9…"}
+
+`service` is this protocol's version. A client that knows another one sends `end` and starts the service again, which is
+then the installed one; refused as `busy` or still another version, it stops with a sentence for its user. `loop` changes
+when the same clip would come out different, `commit` is CorridorKey's: keep both with a result you want to continue.
+
+## Pixels
+
+Top row first, channels interleaved, no padding, little endian.
+
+| What | Samples | Channels |
+|---|---|---|
+| Plate | float16 | R G B, linear Rec.709, may exceed 1 |
+| Hint | float16 | 1, 0 to 1, the subject is 1; follows the plate directly |
+| Key | float32 | R G B A: linear foreground, not premultiplied, not despilled; alpha 0 to 1 |
+
+A key has the plate's size, whatever `scale` is.
+
+## Jobs
+
+Every question has an `id` of the client's choice, which its answers repeat. One job runs at a time, in the order asked.
+
+**`frame`**: one picture on its own, with the plate (and hint) as pixels.
+
+| Field | Default | |
+|---|---|---|
+| `height`, `width` | | of the plate |
+| `hint` | false | a hint follows the plate |
+| `hint_strength` | 0.95 | 0 to 1 |
+| `scale` | 1.0 | the model's resolution, as a share of the plate's |
+| `memory_share` | 1.0 | at most this share of the card |
+| `low_memory` | false | never the whole model on the card; slower |
+
+Answer: `done` with `scale`, `hint`, `hint_strength` as used, and the key. A newer `frame` of the same connection takes the
+place of one that has not begun (`dropped`). While a clip waits or runs, a `frame` is refused (`busy`).
+
+**`clip`**: frames that see each other. Fields as above without `hint` and `low_memory`, and
+
+| Field | Default | |
+|---|---|---|
+| `frames` | | how many follow |
+| `window` | | frames the model sees together, at most |
+| `carry_strength` | 0.95 | how much the matte of one window guides the next; 0: each window by its own hints |
+
+Then one message per frame, in order: `{"plate": n, "hint": bool}` with the pixels. Answers: `started` with the `window`
+that fits the card, before any key; `frame` with `frame: n` and the key, in order; `done`. Keys come while plates still go:
+**send and receive in two threads**, or both sides wait for each other. A hint may come with any frame; where a matte was
+carried over, that one counts. A hint below 0.05 everywhere shows nobody and counts as no hint,
+also for `frame`. From a reference frame in the middle, key twice: on from it, and back from it with the frames reversed.
+
+**`estimate`**: `height`, `width`, `frames`, `window`, `scale`, `memory_share`. Answer: `done` with `need_gb`, `free_gb`
+(GiB; what the service itself occupies counts as free) and the largest `window` that fits now.
+
+**`cancel`**: `id` of a job of this connection, which then ends as refused (`cancelled`). No answer of its own. Hanging up
+cancels all jobs of the connection.
+
+**`release`**: empties the card and the memory; what waits is refused, what runs ends first, or at once with
+`"stop": true`. Answer: `done`.
+
+**`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
+refused (`busy`) when a job of anybody waits or runs.
+
+`{"id", "status": "loading"}` may come before the first answer of a job: the model is being loaded, which takes 20 seconds
+to some minutes. Nothing is remembered from one job to the next.
+
+## Refusals
+
+`{"id", "status": "refused", "reason", "text"}`; `text` is for a log; for `failed` it is the end of the
+error's trace.
+
+| Reason | |
+|---|---|
+| `held` | another program has the card for itself |
+| `busy` | a clip waits or runs; for `end`: any job |
+| `dropped` | a newer frame took its place |
+| `cancelled` | by the client |
+| `memory` | does not fit the card |
+| `bad` | the question is wrong |
+| `failed` | anything else |
+
+## The card for oneself
+
+A program that must not share the card takes `card.lock` (flock, exclusive). The service holds it shared while its model is
+on the card, and refuses with `held` when it cannot get it. The kernel frees the lock when its holder ends, also by a crash.
+
+1. Try the lock without waiting.
+2. Taken? Send `release`, then go to 1. For 5 seconds after a `release` the service refuses everybody, so this ends.
+3. Keep the file open for as long as the card is needed.
