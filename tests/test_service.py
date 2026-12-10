@@ -569,6 +569,10 @@ def test_service_as_a_process(tmp_path):
         example = [sys.executable, SERVE.with_name("example.py")]
         done = subprocess.run(example, env=os.environ | {"XDG_RUNTIME_DIR": str(tmp_path)}, capture_output=True, text=True)
         assert done.stdout == "alpha on the subject 1.00, on the screen 0.00\n", done.stderr
+
+        proc.terminate()
+        proc.wait(PATIENCE_S)
+        assert not path.exists(), "an end from outside must clean up, too; a download would go on alone"
     finally:
         proc.terminate()
         proc.wait()

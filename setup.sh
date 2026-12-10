@@ -17,8 +17,7 @@ WEIGHTS=cf44a8db3f024bb49fd59daa408848ccf05f7477  # the commit of the weights on
 PATCH="$HERE/setup/autocast.patch"
 PYTHON_VERSION=3.12  # numpy 1.26, which CorridorKey asks for, knows no newer one
 TORCH_INDEX=https://download.pytorch.org/whl/cu132
-PACKAGES_GB=7  # room for each part
-MODELS_GB=5
+PACKAGES_GB=7  # room for them
 
 CONSTRAINTS="$HERE/setup/constraints.txt"
 STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
@@ -86,6 +85,20 @@ models_missing() {
             echo "$part at ${WEIGHTS:0:8}"
         fi
     done
+}
+
+# Room for models_missing's lines, in whole GB.
+models_gb() {
+    local line mb=0
+    while read -r line; do
+        case "$line" in
+            weights/corridorkey*) mb=$((mb + 2600)) ;;
+            vfms/cradio/*) mb=$((mb + 1700)) ;;
+            vfms/moge/*) mb=$((mb + 400)) ;;
+            vfms/rvm/*) mb=$((mb + 300)) ;;
+        esac
+    done <<< "$1"
+    echo $(( (mb + 1023) / 1024 ))
 }
 
 starter_text() {
@@ -161,9 +174,11 @@ fetch_models() {
 }
 
 models_only() {
-    [ -n "$(models_missing)" ] || return 0
+    local left
+    left="$(models_missing)"
+    [ -n "$left" ] || return 0
     at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; run $HERE/setup.sh"
-    room "$MODELS_GB"
+    room "$(models_gb "$left")"
     fetch_models
 }
 
@@ -196,7 +211,7 @@ fi
 
 no_packages="$(packages_missing)"
 no_models="$(models_missing)"
-room $(( (${#no_packages} > 0) * PACKAGES_GB + (${#no_models} > 0) * MODELS_GB ))
+room $(( (${#no_packages} > 0) * PACKAGES_GB + $(models_gb "$no_models") ))
 fetch
 [ -z "$no_packages" ] || packages
 [ -z "$no_models" ] || fetch_models

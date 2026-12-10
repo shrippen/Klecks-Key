@@ -126,6 +126,7 @@ def fetch(name, script, still=lambda: None):
         found[name] = "there"
     except (Cancelled, link.Refused) as error:
         found[name] = type(error).__name__
+        found[name + " text"] = str(error)
 
 
 def stop():
@@ -133,10 +134,22 @@ def stop():
 
 
 fetch("good", f'echo "$1" > {place}/asked')
-fetch("bad", "exit 1")
+fetch("bad", "echo no room >&2; exit 1")
 fetch("slow", f"echo $$ > {place}/pid; sleep 600", stop)
 found["asked"] = (place / "asked").read_text().strip()
 found["left"] = (place / "pid").exists() and Path("/proc", (place / "pid").read_text().strip()).exists()
+
+
+def full(*args, **more):
+    raise keeper.torch.cuda.OutOfMemoryError("full")
+
+
+keeper.SETUP = place / "good"
+keeper.load_model = full
+try:
+    keeper.Keeper().load(lambda: None)
+except Exception as error:
+    found["full card"] = getattr(error, "reason", repr(error))
 print(json.dumps(found))
 """
 
@@ -146,4 +159,5 @@ def test_missing_models_are_fetched(tmp_path):
     done = python("-c", FETCH_SCRIPT, str(tmp_path))
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout.strip().splitlines()[-1])
-    assert found == {"good": "there", "bad": "Refused", "slow": "Cancelled", "asked": "--models", "left": False}
+    more = {"bad text": "the models could not be fetched: no room", "slow text": "", "full card": "memory"}
+    assert found == {"good": "there", "bad": "Refused", "slow": "Cancelled", "asked": "--models", "left": False, **more}

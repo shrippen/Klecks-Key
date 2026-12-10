@@ -11,6 +11,8 @@ import math
 import os
 import signal
 import subprocess
+import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -23,7 +25,7 @@ import plan
 import protocol
 import render
 from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
-from service import Clip
+from service import TEXT_LIMIT, Clip
 
 WEIGHTS_GB = 5.5  # the groups together, beside what the largest of them needs to work
 PLATE = np.float16
@@ -146,7 +148,8 @@ def _inner(job: dict) -> tuple[int, int]:
 
 def fetch_models(still: Callable[[], None]) -> None:
     """Has `setup.sh` fetch the models that are missing, from their makers; nothing when all are there."""
-    run = subprocess.Popen([SETUP, "--models"], stdin=subprocess.DEVNULL, start_new_session=True)
+    said = tempfile.TemporaryFile("w+", errors="replace")
+    run = subprocess.Popen([SETUP, "--models"], stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
     try:
         while True:
             try:
@@ -159,7 +162,10 @@ def fetch_models(still: Callable[[], None]) -> None:
         run.wait()
         raise
     if code:
-        raise link.Refused(link.FAILED, "the models are missing and could not be fetched, see the service's output")
+        said.seek(0)
+        text = said.read().strip()
+        print(text, file=sys.stderr)
+        raise link.Refused(link.FAILED, "the models could not be fetched: " + text[-TEXT_LIMIT:])
 
 
 class Keeper:
@@ -172,9 +178,16 @@ class Keeper:
 
     def load(self, still: Callable[[], None]) -> None:
         fetch_models(still)
-        model = load_model(RuntimePaths.from_package(Path(os.environ[render.INSTALL_ENV]), None), device=render.DEVICE)
-        configure_low_vram_inference(model, InferenceConfig())
-        self._model = model
+        paths = RuntimePaths.from_package(Path(os.environ[render.INSTALL_ENV]), None)
+        try:
+            self._model = load_model(paths, device=render.DEVICE)
+            configure_low_vram_inference(self._model, InferenceConfig())
+            full = False
+        except torch.cuda.OutOfMemoryError:
+            full = True
+        if full:  # only now: the error itself holds what was loaded so far
+            self.drop()
+            raise link.Refused(link.MEMORY, "the card has no room for the model")
         self.park()
 
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:

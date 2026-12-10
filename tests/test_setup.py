@@ -166,3 +166,21 @@ def test_models_alone(place):
     assert _setup(place, "--models").returncode == 0
     assert (place / "asked").read_text() == f"{script} --corridorkey_revision {WEIGHTS}\n"
     assert not (place / "bin/klecks-key").exists()
+
+
+def test_room_for_what_is_missing_only(place):
+    """After a download that was cut short, the rest must not need the room of all."""
+    tool = place / "tools/df"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho Avail\necho 1G\n")
+    tool.chmod(0o755)
+    (place / "ck/scripts").mkdir()
+    small, large = (place / "ck" / part for part in ("vfms/rvm/pretrain_rvm_small16_256_204031069.npz", "vfms/cradio/C-RADIOv4-SO400M/model.safetensors"))
+    python = place / "ck/.venv/bin/python"
+    python.write_text(PYTHON + f"echo x > {small}\n")
+    command = ("env", f"PATH={tool.parent}:{os.environ['PATH']}", "./setup.sh")
+
+    small.unlink()
+    assert _setup(place, "--models", command=command).returncode == 0
+    large.unlink()
+    assert "1 GB free, 2 GB are needed" in _setup(place, "--models", command=command).stderr
