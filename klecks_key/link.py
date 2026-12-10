@@ -22,6 +22,7 @@ A job ends early when the client hangs up. A refusal: {"id", "status": "refused"
 """
 
 import json
+import select
 import socket
 import struct
 import threading
@@ -55,6 +56,12 @@ MEMORY = "memory"
 BAD = "bad"
 FAILED = "failed"
 
+ANSWERED = {"scale": 1.0, "hint": False, "hint_strength": 0.95}  # a frame's fields that its answer repeats, with defaults
+
+
+def used(job: dict) -> dict:
+    return {name: job.get(name, default) for name, default in ANSWERED.items()}
+
 
 class Broken(ConnectionError):
     """The other side hung up in the middle of a message, or sent none."""
@@ -78,11 +85,22 @@ class Link:
         self._sending = threading.Lock()
 
     def send(self, head: dict, pixels: bytes | memoryview = b"") -> None:
+        """A failure may leave half a message behind, so it ends the connection."""
         text = json.dumps(head).encode()
         with self._sending:
-            self._sock.sendall(SIZES.pack(len(text), len(pixels)) + text)
-            if pixels:
-                self._sock.sendall(pixels)
+            try:
+                self._sock.sendall(SIZES.pack(len(text), len(pixels)) + text)
+                if pixels:
+                    self._sock.sendall(pixels)
+            except OSError:
+                self._shut()
+                raise
+
+    def gone(self) -> bool:
+        """Whether the other side hung up, also while messages of it are still unread."""
+        poll = select.poll()
+        poll.register(self._sock, select.POLLRDHUP)
+        return bool(poll.poll(0))
 
     def receive(self) -> tuple[dict, bytearray] | None:
         """The next message; None when the other side hung up."""
@@ -102,11 +120,14 @@ class Link:
 
     def close(self) -> None:
         """Ends a `receive` that waits in another thread, too."""
+        self._shut()
+        self._sock.close()
+
+    def _shut(self) -> None:
         try:
             self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-        self._sock.close()
 
     def _read(self, size: int, may_end: bool = False) -> bytearray | None:
         data = bytearray(size)

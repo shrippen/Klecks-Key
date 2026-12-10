@@ -4,6 +4,7 @@ from collections.abc import Iterator
 
 import numpy as np
 
+import link
 from service import Clip
 
 RGB = 3
@@ -15,7 +16,7 @@ class FakeKeyer:
     loaded = True
 
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
-        return {name: job.get(name) for name in ("scale", "hint", "hint_strength")}, _key(job, pixels)
+        return link.used(job), _key(job, pixels)
 
     def clip(self, job: dict, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
         clip.started(job["window"])

@@ -162,11 +162,10 @@ class Keeper:
                 self.park()
                 if not whole:
                     raise link.Refused(link.MEMORY, "the card has no room for this frame") from error
-        used = {name: job.get(name) for name in ("scale", "hint", "hint_strength")}
-        return used, answer[0]
+        return link.used(job), answer[0]
 
     def clip(self, job: dict, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
-        window = min(max(MIN_WINDOW, job["window"]), self._largest(job))
+        window = max(MIN_WINDOW, min(job["window"], self._largest(job)))  # it tries even when the estimate says no
         clip.started(window)
         try:
             self._run(job | {"window": window}, frames, clip.give, clip, False)
@@ -183,6 +182,7 @@ class Keeper:
             return
         for name in render.GROUPS:
             getattr(self._model, name).cpu()
+        gc.collect()
         torch.cuda.empty_cache()
 
     def drop(self) -> None:
@@ -196,8 +196,11 @@ class Keeper:
         inner = job | {"height": height, "width": width, "stride": max(1, job["window"] // 2)}
         loop = ServedLoop(inner, self._loaded(), plates, Keys((job["height"], job["width"]), give), clip, resident)
         plates.loop = loop
-        with torch.no_grad():
-            loop.run()
+        try:
+            with torch.no_grad():
+                loop.run()
+        finally:
+            plates.loop = None  # they hold each other: a job that failed would stay on the card
 
     def _loaded(self):
         if self._model is None:
@@ -215,9 +218,9 @@ class Keeper:
         return min(free + own, share * total) / plan.GIB
 
     def _largest(self, job: dict) -> int:
-        """The longest window that fits, up to the longest `render.py` tries."""
+        """The longest window that fits, up to the longest `render.py` tries; 0: none."""
         size = _inner(job)
         budget = self._budget_gb(job)
         fitting = [w for w in range(MIN_WINDOW, max(plan.WINDOWS) + 1) if plan.need_gb(*size, job["frames"], w) <= budget]
-        return max(fitting, default=MIN_WINDOW)
+        return max(fitting, default=0)
 

@@ -57,7 +57,8 @@ Every question has an `id` of the client's choice, which its answers repeat. One
 | `low_memory` | false | never the whole model on the card; slower |
 
 Answer: `done` with `scale`, `hint`, `hint_strength` as used, and the key. A newer `frame` of the same connection takes the
-place of one that has not begun (`dropped`). While a clip waits or runs, a `frame` is refused (`busy`).
+place of one that has not begun (`dropped`). `hint` is true as well for one that shows
+nobody. While a clip waits or runs, a `frame` is refused (`busy`).
 
 **`clip`**: frames that see each other. Fields as above without `hint` and `low_memory`, and
 
@@ -74,19 +75,20 @@ carried over, that one counts. A hint below 0.05 everywhere shows nobody and cou
 also for `frame`. From a reference frame in the middle, key twice: on from it, and back from it with the frames reversed.
 
 **`estimate`**: `height`, `width`, `frames`, `window`, `scale`, `memory_share`. Answer: `done` with `need_gb`, `free_gb`
-(GiB; what the service itself occupies counts as free) and the largest `window` that fits now.
+(GiB; what the service itself occupies counts as free) and the largest `window` that fits now, 0 when none does.
 
-**`cancel`**: `id` of a job of this connection, which then ends as refused (`cancelled`). No answer of its own. Hanging up
-cancels all jobs of the connection.
+**`cancel`**: `id` of a job of this connection, which then ends as refused (`cancelled`). No answer of its own. It is read
+in its turn: behind the plates of a clip it counts when the service has taken those. Hanging up is noticed at once and
+cancels all jobs of the connection: the way to stop a clip that still sends plates.
 
 **`release`**: empties the card and the memory; what waits is refused, what runs ends first, or at once with
-`"stop": true`. Answer: `done`.
+`"stop": true`. Meanwhile everybody is refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
 
 **`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
 refused (`busy`) when a job of anybody waits or runs.
 
 `{"id", "status": "loading"}` may come before the first answer of a job: the model is being loaded, which takes 20 seconds
-to some minutes. Nothing is remembered from one job to the next.
+to some minutes. A client that takes nothing for 60 seconds is hung up. Nothing is remembered from one job to the next.
 
 ## Refusals
 

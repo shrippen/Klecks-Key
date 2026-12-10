@@ -62,3 +62,44 @@ def test_hints_per_frame():
         "carried first": near([0.9, 0.9, 0.8, 0.8], abs=0.01),
         "never carried": near([0.8, 0.8, 0, 0.8], abs=0.01),
     }
+
+
+# A clip that fails in its first cycle: what is left of its loop once the failure is dealt with.
+FAIL_SCRIPT = """
+import gc, json, weakref
+from types import SimpleNamespace
+import numpy as np
+import keeper, render
+
+gc.disable()
+render.DEVICE = "cpu"
+loops = []
+
+
+class Failing(keeper.ServedLoop):
+    def run(self):
+        loops.append(weakref.ref(self))
+        self.frames.get()
+        raise RuntimeError("as a card that is full")
+
+
+keeper.ServedLoop = Failing
+served = keeper.Keeper()
+served._model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
+job = {"frames": 4, "height": 64, "width": 64, "window": 4}
+plate = ({}, np.zeros((64, 64, 3), np.float16).tobytes())
+try:
+    served._run(job, iter([plate] * 4), None, None, False)
+except RuntimeError:
+    pass
+served._budget_gb = lambda job: 0.0
+print(json.dumps({"left": sum(loop() is not None for loop in loops), "window": served.estimate(job)["window"]}))
+"""
+
+
+@needs_install
+def test_failed_clip_leaves_nothing_behind():
+    """Its views would stay on the card until Python happens to collect them."""
+    done = python("-c", FAIL_SCRIPT)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {"left": 0, "window": 0}

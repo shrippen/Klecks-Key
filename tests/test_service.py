@@ -322,6 +322,119 @@ def test_cancel_ends_one_job_and_keeps_the_connection(running):
     assert head(client)["id"] == 8
 
 
+def test_cancel_takes_a_waiting_clip_out_of_the_queue(running):
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    other, client = running.client(), running.client()
+    ask_frame(other, 1)
+    assert running.keyer.began.wait(PATIENCE_S)
+    ask_clip(client, 2)
+    client.send({"ask": "cancel", "id": 7})
+    assert head(client)["reason"] == "cancelled", "said while the other client's job still runs"
+    ask_frame(client, 8)
+    running.keyer.gate.set()
+    assert head(client) == {"id": 8, "status": "done", "scale": None}, "the clip no longer counts"
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_hang_up_is_seen_behind_waiting_plates(running, runs):
+    """The connection's thread stops reading when enough plates wait; a hang-up must end the clip all the same."""
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    other, gone = running.client(), running.client()
+    if not runs:
+        ask_frame(other, 1)
+        assert running.keyer.began.wait(PATIENCE_S)
+    ask_clip(gone, 3 * service.READ_AHEAD)
+    jobs = lambda: (running.service._running, *running.service._waiting)  # noqa: E731
+    until(lambda: any(task is not None and task.frames.full() for task in jobs()))
+    gone.close()
+    until(lambda: not any(task is not None and task.is_clip for task in jobs()))
+
+
+def test_release_lets_its_own_clip_end(running):
+    """The plates come on the connection that asked for the release."""
+    running.keyer.loaded = True
+    client = running.client()
+    ask_clip(client, 5, sent=2)
+    assert [head(client)["status"] for _ in range(3)] == ["started", "frame", "frame"]
+    client.send({"ask": "release", "id": 9})
+    for n in range(2, 5):
+        client.send({"plate": n}, b"p")
+    assert [head(client)["status"] for _ in range(4)] == ["frame"] * 3 + ["done"]
+    assert head(client) == {"id": 9, "status": "done"}
+
+
+@pytest.mark.parametrize("hangs_up", [True, False])
+def test_release_given_up_frees_the_service(running, hangs_up):
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    keying, klecks, client = running.client(), running.client(), running.client()
+    ask_frame(keying, 1)
+    assert running.keyer.began.wait(PATIENCE_S)
+    klecks.send({"ask": "release", "id": 2})
+    until(lambda: running.service._releasing)
+    if hangs_up:
+        klecks.close()
+    else:
+        klecks.send({"ask": "cancel", "id": 2})
+        assert head(klecks)["reason"] == "cancelled"
+    until(lambda: not running.service._releasing)
+    ask_frame(client, 3)
+    running.keyer.gate.set()
+    assert head(client)["status"] == "done"
+
+
+def test_key_cut_short_ends_the_connection(running, monkeypatch):
+    """Nothing may follow half a key: the client would take it for the rest."""
+    running.keyer.loaded = True
+    monkeypatch.setattr(link, "SEND_WAIT_S", 0.2)
+    stuck = running.client()
+    size = 8 << 20
+    stuck.send({"ask": "frame", "id": 1}, bytes(size))
+    until(lambda: running.keyer.log)
+    time.sleep(0.5)  # the service gives up on the first key
+    with pytest.raises(OSError):
+        stuck.send({"ask": "frame", "id": 2}, b"\xff" * size)
+        stuck.receive()
+
+
+def test_slow_client_holds_up_nobody(running):
+    running.keyer.loaded = True
+    slow, client = running.client(), running.client()
+    slow.send({"ask": "frame", "id": 1}, bytes(8 << 20))  # its key is never read
+    until(lambda: running.keyer.log)
+    ask_frame(slow, 2)
+    ask_frame(slow, 3)  # 2 is dropped, which nobody reads either
+    time.sleep(0.2)
+    began = time.monotonic()
+    client.send({"ask": "estimate", "id": 1, "window": 8})
+    assert head(client)["status"] == "done"
+    klecks = running.client()
+    klecks.send({"ask": "cancel", "id": 1})
+    klecks.send({"ask": "estimate", "id": 2, "window": 8})
+    assert head(klecks)["status"] == "done"
+    assert time.monotonic() - began < 1
+
+
+def test_estimate_does_not_keep_the_card(running):
+    client = running.client()
+    client.send({"ask": "estimate", "id": 1, "window": 8})
+    assert head(client)["status"] == "done"
+    with open(running.lock) as lock:
+        assert take(lock), "no model is on the card"
+
+
+def test_estimate_that_fails_is_answered(running):
+    def estimate(job):
+        raise RuntimeError("CUDA")
+
+    running.keyer.estimate = estimate
+    client = running.client()
+    client.send({"ask": "estimate", "id": 1, "window": 8})
+    assert head(client)["reason"] == "failed"
+
+
 SERVE = Path(service.__file__).with_name("serve.py")
 
 
@@ -347,7 +460,7 @@ def test_service_as_a_process(tmp_path):
         plate = np.full((4, 6, 3), (0.1, 0.9, 0.1), np.float16)
         client.send({"ask": "frame", "id": 1, "height": 4, "width": 6}, plate.tobytes())
         answer, key = client.receive()
-        assert answer["status"] == "done"
+        assert answer == {"id": 1, "status": "done", "scale": 1.0, "hint": False, "hint_strength": 0.95}
         assert np.frombuffer(key, np.float32).reshape(4, 6, 4)[..., 3].max() == 0
 
         example = [sys.executable, SERVE.with_name("example.py")]

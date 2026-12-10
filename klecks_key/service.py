@@ -114,12 +114,13 @@ class Task:
             raise Cancelled
 
     def feed(self, message: tuple[dict, bytearray]) -> None:
-        """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job."""
+        """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job or the client."""
         while not self.cancelled.is_set():
             try:
                 return self.frames.put(message, timeout=LOOK_S)
             except queue.Full:
-                continue
+                if self.link.gone():
+                    raise link.Broken("hung up with plates unread") from None
 
     def plates(self) -> Iterator[tuple[dict, bytearray]]:
         for _ in range(self.job["frames"]):
@@ -148,7 +149,19 @@ class Clip:
         self.check()
 
 
+def _why(error: Exception) -> tuple[str, str]:
+    """Reason and text of the refusal for what a keyer raised."""
+    if isinstance(error, Refused):
+        return error.reason, str(error)
+    traceback.print_exception(error, file=sys.stderr)
+    if isinstance(error, (KeyError, TypeError, ValueError)):
+        return link.BAD, repr(error)
+    return link.FAILED, "".join(traceback.format_exception(error)).strip()[-TEXT_LIMIT:]
+
+
 class Service:
+    """`_turn` guards who has the card. Nothing is sent to a client while it is held: a slow one would stop all others."""
+
     def __init__(
         self, keyer: Keyer, hello: dict, card: CardLock,
         park_after: float = PARK_AFTER_S, end_after: float = END_AFTER_S, quiet: float = QUIET_S,
@@ -160,8 +173,10 @@ class Service:
         self._turn = threading.Condition()  # guards what follows
         self._waiting: collections.deque[Task] = collections.deque()
         self._running: Task | None = None
+        self._releasing: list[Task] = []  # who waits for the card; nobody slips in before them
         self._quiet_until = 0.0
-        self._ending = False
+        self._ending = False  # no more jobs
+        self._ended = False  # the worker stops
         self._last_use = time.monotonic()
 
     def run(self, listener: socket.socket) -> None:
@@ -213,77 +228,124 @@ class Service:
         task.refuse(link.BAD, f"nothing known about {ask!r}")
 
     def _enqueue(self, task: Task) -> None:
+        dropped = []
         with self._turn:
             if self._ending:
                 raise link.Broken("the service ends")  # hung up: the client starts the next one
-            if not self._may_use():
-                task.cancelled.set()
-                return task.refuse(link.HELD, HELD_TEXT)
-            if not task.is_clip:
-                if any(other.is_clip for other in (self._running, *self._waiting) if other is not None):
-                    return task.refuse(link.BUSY, "a clip is being keyed")
-                for old in [t for t in self._waiting if t.link is task.link and not t.is_clip]:
-                    self._waiting.remove(old)
-                    old.refuse(link.DROPPED, "a newer frame was asked for")
-            self._waiting.append(task)
-            self._turn.notify_all()
+            refusal = self._against(task)
+            if refusal is None:
+                if not task.is_clip:
+                    dropped = self._take_out(lambda t: t.link is task.link and not t.is_clip)
+                self._waiting.append(task)
+                self._turn.notify_all()
+        if refusal is not None:
+            task.cancelled.set()
+            task.refuse(*refusal)
+        for old in dropped:
+            old.refuse(link.DROPPED, "a newer frame was asked for")
+
+    def _against(self, task: Task) -> tuple[str, str] | None:
+        """Why the job is not taken. Call with `_turn`."""
+        if not self._may_use():
+            return link.HELD, HELD_TEXT
+        if not task.is_clip and any(other.is_clip for other in (self._running, *self._waiting) if other is not None):
+            return link.BUSY, "a clip is being keyed"
+        return None
+
+    def _take_out(self, which: Callable[[Task], bool]) -> list[Task]:
+        """Removes waiting jobs, cancelled. Call with `_turn`, refuse them after it."""
+        found = [task for task in self._waiting if which(task)]
+        for task in found:
+            self._waiting.remove(task)
+            task.cancelled.set()
+        return found
+
+    def _kept(self) -> bool:
+        """Whether the card is kept for who asked for its release. Call with `_turn`."""
+        return bool(self._releasing) or time.monotonic() < self._quiet_until
 
     def _may_use(self) -> bool:
         """Whether this service has the card or gets it now. Call with `_turn`."""
-        if time.monotonic() < self._quiet_until:
+        if self._kept():
             return False
         self._last_use = time.monotonic()
         return self._card.take()
 
     def _release(self, task: Task) -> None:
-        """Refuses what waits, waits for what runs (or stops it), empties the card, then answers."""
+        """Refuses what waits, stops what runs if asked to; the rest in a thread, as this one has plates to read."""
         with self._turn:
-            self._quiet_until = float("inf")  # nobody slips in while the job ends
-            for other in self._waiting:
-                other.cancelled.set()
-                other.refuse(link.HELD, HELD_TEXT)
-            self._waiting.clear()
+            self._releasing.append(task)
+            refused = self._take_out(lambda _: True)
             if self._running is not None and task.job.get("stop"):
                 self._running.cancelled.set()
-            self._turn.wait_for(lambda: self._running is None)
-            self._keyer.drop()
-            self._card.free()
-            self._quiet_until = time.monotonic() + self._quiet
+        for other in refused:  # each on its own: a client that does not read must not hold up the release
+            threading.Thread(target=other.refuse, args=(link.HELD, HELD_TEXT), daemon=True).start()
+        threading.Thread(target=self._empty, args=(task,), daemon=True).start()
+
+    def _empty(self, task: Task) -> None:
+        """Waits for what runs, empties the card, then answers; gives up when the one who asked does."""
+        with self._turn:
+            self._turn.wait_for(lambda: self._running is None or task.cancelled.is_set())
+            self._releasing.remove(task)
+            if not task.cancelled.is_set():
+                self._keyer.drop()
+                self._card.free()
+                self._quiet_until = time.monotonic() + self._quiet
+        if task.cancelled.is_set():
+            return task.refuse(link.CANCELLED, "stopped")
         task.answer(link.DONE)
 
     def _cancel(self, task: Task) -> None:
-        """Ends the client's job of that id; the worker says so to the client when its turn comes."""
+        """Ends the client's job of that id; one that runs is answered when it has stopped."""
+        def meant(other: Task) -> bool:
+            return other.link is task.link and other.job.get("id") == task.job.get("id")
+
         with self._turn:
-            for other in (self._running, *self._waiting):
-                if other is not None and other.link is task.link and other.job.get("id") == task.job.get("id"):
-                    other.cancelled.set()
+            refused = self._take_out(meant)
+            self._stop(meant)
+        for other in refused:
+            other.refuse(link.CANCELLED, "stopped")
+
+    def _stop(self, which: Callable[[Task], bool]) -> None:
+        """Cancels the running job and waiting releases. Call with `_turn`."""
+        for task in (self._running, *self._releasing):
+            if task is not None and which(task):
+                task.cancelled.set()
+        self._turn.notify_all()
 
     def _end(self, task: Task) -> None:
         """Ends the service unless it has work: nobody's job is taken away."""
         with self._turn:
-            if self._running is not None or self._waiting:
-                return task.refuse(link.BUSY, "a job waits or runs")
-            self._ending = True
-            task.answer(link.DONE)
+            busy = self._running is not None or self._waiting or self._releasing
+            self._ending = self._ending or not busy
+        if busy:
+            return task.refuse(link.BUSY, "a job waits or runs")
+        task.answer(link.DONE)
+        with self._turn:  # only now: the process ends with the worker
+            self._ended = True
             self._turn.notify_all()
 
     def _estimate(self, task: Task) -> None:
+        refusal, found = None, {}
         with self._turn:
+            had = self._card.held
             if not self._may_use():
-                return task.refuse(link.HELD, HELD_TEXT)
-            self._turn.notify_all()  # the worker parks this, too
-            try:
-                found = self._keyer.estimate(task.job)
-            except (KeyError, TypeError, ValueError) as error:
-                return task.refuse(link.BAD, repr(error))
+                refusal = link.HELD, HELD_TEXT
+            else:
+                try:
+                    found = self._keyer.estimate(task.job)
+                except Exception as error:
+                    refusal = _why(error)
+                if not had:
+                    self._card.free()  # nothing was put on the card
+        if refusal is not None:
+            return task.refuse(*refusal)
         task.answer(link.DONE, **found)
 
     def _leave(self, client: Link) -> None:
         with self._turn:
-            for task in [t for t in (self._running, *self._waiting) if t is not None and t.link is client]:
-                task.cancelled.set()
-            self._waiting = collections.deque(t for t in self._waiting if t.link is not client)
-            self._turn.notify_all()
+            self._take_out(lambda task: task.link is client)
+            self._stop(lambda task: task.link is client)
 
     # --- the worker ---
 
@@ -303,7 +365,7 @@ class Service:
                 if self._card.held and idle >= self._park_after:
                     self._keyer.park()
                     self._card.free()
-                if self._ending or idle >= self._end_after:
+                if self._ended or idle >= self._end_after:
                     return None
                 self._turn.wait((self._park_after if self._card.held else self._end_after) - idle)
             self._running = self._waiting.popleft()
@@ -322,15 +384,9 @@ class Service:
                 task.answer(link.DONE, pixels, **used)
         except Cancelled:
             with self._turn:
-                held = time.monotonic() < self._quiet_until
+                held = self._kept()
             task.refuse(link.HELD if held else link.CANCELLED, "stopped")
-        except Refused as refusal:
-            task.refuse(refusal.reason, str(refusal))
-        except (KeyError, TypeError, ValueError) as error:
-            traceback.print_exc(file=sys.stderr)
-            task.refuse(link.BAD, repr(error))
         except Exception as error:
-            traceback.print_exc(file=sys.stderr)
-            task.refuse(link.FAILED, "".join(traceback.format_exception(error)).strip()[-TEXT_LIMIT:])
+            task.refuse(*_why(error))
         finally:
             task.cancelled.set()  # frames that still come are read and forgotten
