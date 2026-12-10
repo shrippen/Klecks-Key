@@ -1,7 +1,7 @@
 # Code-Audit klecks-key, 10.12.2026, Stand a438b90
 
 ## Urteil
-Das Repo ist wartbar. Die Aufgaben sind klar auf kleine Dateien verteilt, und die Importe folgen dem Bild in `ARCHITECTURE.md` bis auf zwei Stellen (Fund 9). Keine Funktion und keine Datei überschreitet eine Grenze. Die 99 Tests, die ohne Grafikkarte laufen, sind grün; die Tests mit Karte (`tests/test_card.py`) liefen für dieses Audit nicht.
+Das Repo ist wartbar. Die Aufgaben sind klar auf kleine Dateien verteilt, und die Importe folgen dem Bild in `ARCHITECTURE.md` bis auf wenige Stellen (Fund 9). Keine Funktion und keine Datei überschreitet eine Grenze. Die 99 Tests, die ohne Grafikkarte laufen, sind grün; die Tests mit Karte (`tests/test_card.py`) liefen für dieses Audit nicht.
 
 Am meisten kosten heute zwei Dinge: ein alter zweiter Eingang, den kein Programm mehr benutzt, und Angaben eines Auftrags, die an vielen Stellen einzeln gelesen werden. Einen Vergleich gibt es nicht, es ist das erste Audit.
 
@@ -16,7 +16,7 @@ Am meisten kosten heute zwei Dinge: ein alter zweiter Eingang, den kein Programm
 ## Funde
 
 ### 1. Der alte Eingang der Rechenschleife wird von keinem Programm mehr benutzt.
-Die Schleife, die das Modell über die Bilder führt, lässt sich auch ohne den Dienst als eigenes Programm starten. `ARCHITECTURE.md` begründet das mit Klecks, das diesen Eingang noch brauche. Das stimmt nicht: Klecks startet seine eigene Kopie der Schleife aus dem eigenen Repo. Hier ruft nur noch ein Test den Eingang auf.
+Die Schleife, die das Modell über die Bilder führt, lässt sich auch ohne den Dienst als eigenes Programm starten. `ARCHITECTURE.md` begründete das im geprüften Stand mit Klecks, das diesen Eingang noch brauche. Das stimmte nicht: Klecks hatte eine eigene Kopie der Schleife und spricht seit dem 10.12.2026 mit dem Dienst. Hier ruft nur noch ein Test den Eingang auf.
 
 **Was es kostet:** Wer die Schleife ändert, muss Teile mitlesen und erhalten, die der Dienst nie nutzt: Freisteller, Schachbrett, Despill, Hinweisbild aus einer Datei, Fortschrittszeilen. Das Laden des Modells steht deshalb zweimal da. Der Dienst muss außerdem einzelne Teile der Schleife wieder abschalten.
 
@@ -31,7 +31,7 @@ Beleg:
 - doppeltes Laden: `klecks_key/render.py:322-326` und `klecks_key/keeper.py:181-191`
 - Abschalten im Dienst: `klecks_key/keeper.py:43`, `klecks_key/keeper.py:57-58`
 - einziger Aufrufer: `tests/test_card.py:141-157`; daneben prüft `tests/test_render.py:63-84` das Hinweisbild aus einer Datei
-- falsche Begründung: `ARCHITECTURE.md`, „Known deviations“; Klecks' eigene Kopie: `Klecks/klecks/drivers/corridorkey.py:31`
+- falsche Begründung: `ARCHITECTURE.md`, „Known deviations“, im Stand a438b90; Klecks heute: `Klecks/klecks/drivers/keyservice.py`
 
 ### 2. Wie viel Speicher ein Auftrag braucht, wird an zwei Orten gerechnet, und eine der Rechnungen läuft nie.
 Laut `ARCHITECTURE.md` steht der Speicherbedarf nur in `plan.py`. Für ein Einzelbild setzt `keeper.py` die Formel aber selbst zusammen. Auch die Wahl, wie viele Bilder das Modell zusammen sieht, gibt es zweimal. Der Dienst nutzt die Fassung in `keeper.py`. Die in `plan.py` rufen hier nur Tests auf, und sie kommt zu anderen Ergebnissen: bei 20 GB in Full HD zu 48 statt 53 Bildern.
@@ -148,18 +148,18 @@ Beleg: `setup.sh:26-32`, `setup.sh:91-102`, `tests/test_setup.py:58`, `tests/tes
 
 Beleg: `klecks_key/link.py:3-21` (besonders `klecks_key/link.py:12-17`), `PROTOCOL.md`, Abschnitt „Jobs“.
 
-### 9. Das Bild der Schichten zeigt zwei benutzte Wege nicht.
-`ARCHITECTURE.md` sagt, jeder Baustein benutze nur, worauf sein Pfeil zeigt. Auf die Speicherrechnung (`plan.py`) zeigt nur ein Pfeil von der Rechenschleife. Auch der Teil, der das Modell hält, und das Startprogramm benutzen sie direkt.
+### 9. Das Bild der Schichten zeigt drei benutzte Wege nicht.
+`ARCHITECTURE.md` sagt, jeder Baustein benutze nur, worauf sein Pfeil zeigt. Auf die Speicherrechnung (`plan.py`) zeigt nur ein Pfeil von der Rechenschleife. Auch der Teil, der das Modell hält, und das Startprogramm benutzen sie direkt. Das Startprogramm benutzt außerdem die Nachrichten (`link.py`), auf die im Bild nur die Warteschlange zeigt. Ein vierter Weg, zu `protocol.py`, fällt mit Fund 1 weg.
 
 **Was es kostet:** Wer sich an das Bild hält, sucht die Rechnung für den Dienst am falschen Ort; Fund 2 verschiebt noch mehr dorthin.
 
-**Vorschlag:** Die zwei Pfeile ins Bild aufnehmen. Das ändert den Abschnitt „Layers“ und braucht die Bestätigung des Eigentümers in Worten.
+**Vorschlag:** Die drei Pfeile ins Bild aufnehmen. Das ändert den Abschnitt „Layers“ und braucht die Bestätigung des Eigentümers in Worten.
 
 **Aufwand:** klein.
 
 **Risiko:** keines, es ist nur Text.
 
-Beleg: `klecks_key/keeper.py:23`, `klecks_key/serve.py:60`, `ARCHITECTURE.md`, Abschnitt „Layers“.
+Beleg: `klecks_key/keeper.py:23-24`, `klecks_key/serve.py:59-60`, `ARCHITECTURE.md`, Abschnitt „Layers“.
 
 ## Seit dem letzten Audit
-Erstes Audit, es gibt keine früheren Funde. `ARCHITECTURE.md` nennt zwei bekannte Abweichungen, beide mit dem Vermerk „Not in `AUDIT.md`“. Sie stehen jetzt in Fund 1; der Vermerk ist damit überholt.
+Erstes Audit, es gibt keine früheren Funde. `ARCHITECTURE.md` nannte im geprüften Stand zwei bekannte Abweichungen, die jetzt in Fund 1 stehen; die Abweichung aus Fund 9 ist dort ergänzt.

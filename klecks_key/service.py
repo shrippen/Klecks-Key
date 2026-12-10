@@ -61,6 +61,7 @@ SAID = ("id", "width", "height", "frames", "window", "scale")  # what the log sa
 SAID_LIMIT = 1_000_000  # no number of a job is above it
 REASON_LIMIT = 200  # characters
 HELD_TEXT = "the card is kept for another program"
+HUNG_UP = "its client hung up"
 
 
 class Cancelled(Exception):
@@ -384,7 +385,7 @@ class Service:
             left = self._take_out(lambda task: task.link is client)
             self._stop(lambda task: task.link is client)
         for task in left:
-            task.note("its client hung up before its turn")
+            task.note(f"{HUNG_UP} before its turn")
 
     # --- the worker ---
 
@@ -426,9 +427,12 @@ class Service:
                 used, pixels = self._keyer.frame(task.job, task.pixels)
                 task.check()
                 task.answer(link.DONE, pixels, **used)
-            task.note("its client hung up" if task.hung_up else "done")
+            task.note(HUNG_UP if task.hung_up else "done")
         except Cancelled:
-            task.refuse(task.stopped, "stopped")
+            if task.hung_up:
+                task.note(HUNG_UP)
+            else:
+                task.refuse(task.stopped, "stopped")
         except Exception as error:
             task.refuse(*_why(error))
         finally:

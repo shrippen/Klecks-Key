@@ -117,3 +117,5 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 - For that entry the loop still renders cutout and checkerboard, despills, reads a hint from a picture file and
   prints progress lines; the service asks it for alpha and foreground only. Goes with the pipe entry. (`AUDIT.md`,
   finding 1.)
+- Three uses are missing in the drawing above: `keeper.py` and `serve.py` import `plan.py`, `serve.py` imports
+  `link.py`. (`AUDIT.md`, finding 9.)

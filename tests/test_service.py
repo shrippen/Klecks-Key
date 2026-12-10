@@ -19,6 +19,8 @@ HELLO = {"service": link.SERVICE_VERSION, "loop": 1, "commit": "c"}
 PATIENCE_S = 5
 QUIET_S = 0.3
 
+BIG_KEY = 30_000_000
+
 
 class FakeKeyer:
     """Answers a frame with its own pixels; `gate` closed holds the work."""
@@ -603,6 +605,21 @@ def test_the_log_says_hung_up_only_of_one_that_did(running, said, monkeypatch):
     assert answer(client)["status"] == "done"
     until(lambda: "frame id 1: done, " in said() or "hung up" in said())
     assert "hung up" not in said()
+
+
+@pytest.mark.parametrize("ask", ["frame", "clip"])
+def test_the_log_says_hung_up_of_one_that_left_its_key(running, said, ask):
+    """A key too big for the socket's buffer: the sending fails when the client closes in the middle of it."""
+    key = bytes(BIG_KEY)
+    running.keyer.loaded = True
+    running.keyer.frame = lambda job, pixels: ({}, key)
+    running.keyer.clip = lambda job, plates, clip: clip.give(0, key)
+    client = running.client()
+    client.send({"ask": ask, "id": 1, "frames": 3})
+    assert client._read(1)
+    client.close()
+    until(lambda: f"{ask} id 1" in said().rpartition("begins")[2])
+    assert "its client hung up" in said().rpartition("begins")[2], said()
 
 
 def test_a_client_cannot_fill_the_log(running, said):
