@@ -36,6 +36,9 @@ class FakeKeyer:
         while not self.gate.wait(0.01):
             check()
 
+    def load(self, still):
+        self.loaded = True
+
     def frame(self, job, pixels):
         self._wait(lambda: None)
         self.log.append(f"frame {job['id']}")
@@ -283,6 +286,26 @@ def test_end_stops_an_idle_service_only(running):
     assert head(client) == {"id": 3, "status": "done"}
     running.thread.join(PATIENCE_S)
     assert not running.thread.is_alive()
+
+
+def test_long_load_keeps_telling_and_can_be_stopped(running):
+    """The first one may download the models: the client must see that it goes on, and may give up."""
+    ticks = threading.Semaphore(0)
+
+    def load(still):
+        while True:
+            ticks.acquire()
+            still()
+
+    running.keyer.load = load
+    client = running.client()
+    ask_frame(client, 1)
+    ticks.release()
+    assert [head(client)["status"] for _ in range(2)] == ["loading", "loading"]
+    client.send({"ask": "cancel", "id": 1})
+    until(lambda: running.service._running.cancelled.is_set())
+    ticks.release()
+    assert head(client)["reason"] == "cancelled"
 
 
 def test_failure_tells_where(running):
@@ -546,6 +569,10 @@ def test_service_as_a_process(tmp_path):
         example = [sys.executable, SERVE.with_name("example.py")]
         done = subprocess.run(example, env=os.environ | {"XDG_RUNTIME_DIR": str(tmp_path)}, capture_output=True, text=True)
         assert done.stdout == "alpha on the subject 1.00, on the screen 0.00\n", done.stderr
+
+        proc.terminate()
+        proc.wait(PATIENCE_S)
+        assert not path.exists(), "an end from outside must clean up, too; a download would go on alone"
     finally:
         proc.terminate()
         proc.wait()

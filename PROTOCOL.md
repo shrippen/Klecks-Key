@@ -83,19 +83,21 @@ cancels all jobs of the connection: the way to stop a clip that still sends plat
 
 **`release`**: empties the card and the memory; what waits is refused, what runs ends first, or with `"stop": true`
 at the next point where it can stop. Until then may pass: the loading of the model, the first stage of a cycle (about 96
-frames), one window, and the key being sent. So wait for the answer, without a short time limit. Meanwhile everybody is
-refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
+frames), one window, and the key being sent. So wait for the answer, without a short time limit. Without `stop` it also
+waits for a download of missing models, which has no time limit; with it, for at most 10 seconds of that. Meanwhile
+everybody is refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
 
 **`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
 refused (`busy`) when a job of anybody waits or runs.
 
-`{"id", "status": "loading"}` may come before the first answer of a job: the model is being loaded, which takes 20 seconds
-to some minutes. A client that takes nothing for 60 seconds is hung up. Nothing is remembered from one job to the next.
+`{"id", "status": "loading"}` may come before the first answer of a job, once or again and again: the model is being loaded,
+which takes 20 seconds to some minutes. When its files are missing they are downloaded first (5 GB); then it comes every 10
+seconds. A client that takes nothing for 60 seconds is hung up. Nothing is remembered from one job to the next.
 
 ## Refusals
 
 `{"id", "status": "refused", "reason", "text"}`; `text` is for a log; for `failed` it is the end of the
-error's trace.
+error's trace, or what the download of the models said.
 
 | Reason | |
 |---|---|

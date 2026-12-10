@@ -4,6 +4,7 @@
 #
 #   ./setup.sh           set up
 #   ./setup.sh --check   only say whether everything is in place (exit 1 when not)
+#   ./setup.sh --models  only the models that are missing; the service asks for this before it loads them
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,8 +17,7 @@ WEIGHTS=cf44a8db3f024bb49fd59daa408848ccf05f7477  # the commit of the weights on
 PATCH="$HERE/setup/autocast.patch"
 PYTHON_VERSION=3.12  # numpy 1.26, which CorridorKey asks for, knows no newer one
 TORCH_INDEX=https://download.pytorch.org/whl/cu132
-PACKAGES_GB=7  # room for each part
-MODELS_GB=5
+PACKAGES_GB=7  # room for them
 
 CONSTRAINTS="$HERE/setup/constraints.txt"
 STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
@@ -87,6 +87,20 @@ models_missing() {
     done
 }
 
+# Room for models_missing's lines, in whole GB.
+models_gb() {
+    local line mb=0
+    while read -r line; do
+        case "$line" in
+            weights/corridorkey*) mb=$((mb + 2600)) ;;
+            vfms/cradio/*) mb=$((mb + 1700)) ;;
+            vfms/moge/*) mb=$((mb + 400)) ;;
+            vfms/rvm/*) mb=$((mb + 300)) ;;
+        esac
+    done <<< "$1"
+    echo $(( (mb + 1023) / 1024 ))
+}
+
 starter_text() {
     cat <<END
 #!/bin/sh
@@ -154,6 +168,20 @@ packages() {
     "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
 }
 
+# From CorridorKey's own repository and the publishers it names, by its own script.
+fetch_models() {
+    "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+}
+
+models_only() {
+    local left
+    left="$(models_missing)"
+    [ -n "$left" ] || return 0
+    at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; run $HERE/setup.sh"
+    room "$(models_gb "$left")"
+    fetch_models
+}
+
 starter() {
     mkdir -p "$(dirname "$STARTER")"
     starter_text > "$STARTER"
@@ -172,6 +200,10 @@ if [ "${1:-}" = --check ]; then
     check
     exit 0
 fi
+if [ "${1:-}" = --models ]; then
+    models_only
+    exit 0
+fi
 [ $# -eq 0 ] || fail "unknown argument: $1"
 if [ -e "$STARTER" ] && ! grep -q "$STARTER_MARK" "$STARTER"; then
     fail "$STARTER is not from klecks-key; move it away, or name another place in KLECKS_KEY_STARTER"
@@ -179,9 +211,9 @@ fi
 
 no_packages="$(packages_missing)"
 no_models="$(models_missing)"
-room $(( (${#no_packages} > 0) * PACKAGES_GB + (${#no_models} > 0) * MODELS_GB ))
+room $(( (${#no_packages} > 0) * PACKAGES_GB + $(models_gb "$no_models") ))
 fetch
 [ -z "$no_packages" ] || packages
-[ -z "$no_models" ] || "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+[ -z "$no_models" ] || fetch_models
 starter
 check
