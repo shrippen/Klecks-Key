@@ -101,6 +101,7 @@ class Task:
     cancelled: threading.Event = field(default_factory=threading.Event)
     stopped: str = link.CANCELLED  # the reason its client is told once `cancelled` is set
     asked: float = field(default_factory=time.monotonic)
+    hung_up: bool = False  # an answer did not reach its client
     frames: queue.Queue = field(default_factory=lambda: queue.Queue(READ_AHEAD))
 
     @property
@@ -112,6 +113,7 @@ class Task:
         try:
             self.link.send({"id": self.job.get("id"), "status": status, **more}, pixels)
         except OSError:
+            self.hung_up = True
             self.cancelled.set()
 
     def loading(self) -> None:
@@ -119,7 +121,7 @@ class Task:
         self.answer(link.LOADING)
 
     def note(self, outcome: str) -> None:
-        """Into the log. Of what the client sent only numbers: the rest may be long or private."""
+        """Into the log. Of what the client sent only numbers, and the text of a refusal: the rest may be long or private."""
         asked = self.job.get("ask")
         ask = asked if asked in (link.ASK_FRAME, link.ASK_CLIP) else "request"
         numbers = [(name, self.job.get(name)) for name in SAID]
@@ -424,7 +426,7 @@ class Service:
                 used, pixels = self._keyer.frame(task.job, task.pixels)
                 task.check()
                 task.answer(link.DONE, pixels, **used)
-            task.note("its client hung up" if task.cancelled.is_set() else "done")
+            task.note("its client hung up" if task.hung_up else "done")
         except Cancelled:
             task.refuse(task.stopped, "stopped")
         except Exception as error:

@@ -588,6 +588,23 @@ def test_a_message_without_a_job_is_refused(running):
     assert head(client)["reason"] == "bad"
 
 
+def test_the_log_says_hung_up_only_of_one_that_did(running, said, monkeypatch):
+    """A cancel that comes while the key is sent changes nothing for the client: it has its key."""
+    client = running.client()
+    real = service.Task.answer
+
+    def answer_late(task, status, *pixels, **more):
+        real(task, status, *pixels, **more)
+        if status == "done":
+            task.cancelled.set()
+
+    monkeypatch.setattr(service.Task, "answer", answer_late)
+    ask_frame(client, 1)
+    assert answer(client)["status"] == "done"
+    until(lambda: "frame id 1: done, " in said() or "hung up" in said())
+    assert "hung up" not in said()
+
+
 def test_a_client_cannot_fill_the_log(running, said):
     """Only sizes and numbers of a job are written; what else it sends may be long, private or deep."""
     deep = []
@@ -603,9 +620,18 @@ def test_a_client_cannot_fill_the_log(running, said):
 SERVE = Path(service.__file__).with_name("serve.py")
 
 
-def start(tmp_path, *words):
+def start(tmp_path, *words, **how):
     env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
-    return subprocess.Popen([sys.executable, SERVE, *words], env=env)
+    return subprocess.Popen([sys.executable, SERVE, *words], env=env, **how)
+
+
+def connect(tmp_path):
+    path = tmp_path / "klecks-key" / "key.sock"
+    until(path.exists)
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(PATIENCE_S)
+    sock.connect(str(path))
+    return link.Link(sock)
 
 
 def test_service_as_a_process(tmp_path):
