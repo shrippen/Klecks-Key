@@ -93,6 +93,7 @@ class Task:
     job: dict
     pixels: bytearray
     cancelled: threading.Event = field(default_factory=threading.Event)
+    stopped: str = link.CANCELLED  # the reason its client is told once `cancelled` is set
     frames: queue.Queue = field(default_factory=lambda: queue.Queue(READ_AHEAD))
 
     @property
@@ -112,6 +113,12 @@ class Task:
     def check(self) -> None:
         if self.cancelled.is_set():
             raise Cancelled
+
+    def end(self) -> None:
+        """Nothing more is done with it; plates that still come are read and forgotten."""
+        self.cancelled.set()
+        while not self.frames.empty():
+            self.frames.get_nowait()
 
     def feed(self, message: tuple[dict, bytearray]) -> None:
         """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job or the client."""
@@ -257,7 +264,7 @@ class Service:
         found = [task for task in self._waiting if which(task)]
         for task in found:
             self._waiting.remove(task)
-            task.cancelled.set()
+            task.end()
         return found
 
     def _kept(self) -> bool:
@@ -277,6 +284,7 @@ class Service:
             self._releasing.append(task)
             refused = self._take_out(lambda _: True)
             if self._running is not None and task.job.get("stop"):
+                self._running.stopped = link.HELD
                 self._running.cancelled.set()
         for other in refused:  # each on its own: a client that does not read must not hold up the release
             threading.Thread(target=other.refuse, args=(link.HELD, HELD_TEXT), daemon=True).start()
@@ -381,12 +389,11 @@ class Service:
                 task.answer(link.DONE)
             else:
                 used, pixels = self._keyer.frame(task.job, task.pixels)
+                task.check()
                 task.answer(link.DONE, pixels, **used)
         except Cancelled:
-            with self._turn:
-                held = self._kept()
-            task.refuse(link.HELD if held else link.CANCELLED, "stopped")
+            task.refuse(task.stopped, "stopped")
         except Exception as error:
             task.refuse(*_why(error))
         finally:
-            task.cancelled.set()  # frames that still come are read and forgotten
+            task.end()
