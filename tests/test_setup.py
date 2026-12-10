@@ -1,0 +1,151 @@
+"""setup.sh against a made-up installation: what it takes for right, what it leaves alone. Nothing is downloaded."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).parents[1]
+CODE = "one = 1\ntwo = 2\nthree = 3\n"
+PATCHED = CODE.replace("two = 2", "two = 22")
+IN_PLACE = "everything is in place"
+WEIGHTS = "f00d"
+
+# Stands for the installation's Python: the packages it "has" are in a file beside it.
+PYTHON = """#!/usr/bin/env bash
+if [ "$1" = -c ]; then
+    exec python3 - "$3" "$(dirname "$0")/packages" <<'END'
+import sys
+wanted, have = (set(open(p).read().split()) for p in sys.argv[1:])
+for line in sorted(wanted - have):
+    print(line)
+END
+fi
+"""
+
+
+def _git(folder: Path, *args: str) -> str:
+    cmd = ["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", *args]
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def place(tmp_path):
+    """A copy of the script with its constants set to a made-up CorridorKey, which is complete but for the starter."""
+    install = tmp_path / "ck"
+    (install / "corridorkey").mkdir(parents=True)
+    (install / ".gitignore").write_text("/weights\n/vfms\n/.venv\n")
+    code = install / "corridorkey/blocks.py"
+    code.write_text(CODE)
+    _git(tmp_path, "init", "-q", str(install))
+    _git(install, "add", "-A")
+    _git(install, "commit", "-qm", "one")
+    code.write_text(PATCHED)
+
+    repo = tmp_path / "repo"
+    (repo / "setup").mkdir(parents=True)
+    (repo / "setup/autocast.patch").write_text(_git(install, "diff"))
+    (repo / "setup/constraints.txt").write_text("torch==2.0\ntimm==1.0\n")
+    script = (REPO / "setup.sh").read_text()
+    script = re.sub(r"^COMMIT=\S+", "COMMIT=" + _git(install, "rev-parse", "HEAD").strip(), script, flags=re.M)
+    script = re.sub(r"^WEIGHTS=\S+", f"WEIGHTS={WEIGHTS}", script, flags=re.M)
+    (repo / "setup.sh").write_text(script)
+    (repo / "setup.sh").chmod(0o755)
+
+    for part in re.search(r"^PARTS=\((.*?)^\)", script, re.S | re.M)[1].split():
+        (install / part).parent.mkdir(parents=True, exist_ok=True)
+        (install / part).write_text("x")
+        if part.startswith("weights/"):
+            meta = install / "weights/.cache/huggingface/download" / f"{Path(part).name}.metadata"
+            meta.parent.mkdir(parents=True, exist_ok=True)
+            meta.write_text(f"{WEIGHTS}\netag\n1.0\n")
+    python = install / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(PYTHON)
+    python.chmod(0o755)
+    (python.parent / "packages").write_text("torch==2.0\ntimm==1.0\n")
+    return tmp_path
+
+
+def _setup(place: Path, *args: str, install: str | None = None, command: tuple = ("./setup.sh",)) -> subprocess.CompletedProcess:
+    env = {**os.environ, "CORRIDORKEY_DIR": install or str(place / "ck"), "KLECKS_KEY_STARTER": str(place / "bin/klecks-key")}
+    return subprocess.run([*command, *args], cwd=place / "repo", env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_a_complete_installation_only_gets_its_starter(place):
+    assert _setup(place, "--check").stderr == f"klecks-key: missing: the starter {place}/bin/klecks-key\n"
+
+    assert IN_PLACE in _setup(place).stdout
+    assert IN_PLACE in _setup(place, "--check").stdout
+    assert str(place / "repo/klecks_key/serve.py") in (place / "bin/klecks-key").read_text()
+
+
+def test_an_unpatched_checkout_gets_the_patch(place):
+    code = place / "ck/corridorkey/blocks.py"
+    code.write_text(CODE)
+    assert "patch" in _setup(place, "--check").stderr
+
+    assert _setup(place).returncode == 0
+    assert code.read_text() == PATCHED
+
+
+@pytest.mark.parametrize("text", [PATCHED + "four = 4\n", CODE + "four = 4\n"], ids=["with the patch", "without it"])
+def test_a_changed_checkout_is_refused_and_left_alone(place, text):
+    _setup(place)
+    code = place / "ck/corridorkey/blocks.py"
+    code.write_text(text)
+
+    for args in (("--check",), ()):
+        done = _setup(place, *args)
+        assert done.returncode == 1
+        assert "changed" in done.stderr
+    assert code.read_text() == text
+
+
+def test_other_versions_are_not_in_place(place):
+    _setup(place)
+    packages = place / "ck/.venv/bin/packages"
+    packages.write_text("torch==2.0\ntimm==0.9\n")
+    done = _setup(place, "--check")
+    assert done.returncode == 1
+    assert "timm==1.0" in done.stderr
+
+    packages.write_text("torch==2.0\ntimm==1.0\n")
+    meta = place / "ck/weights/.cache/huggingface/download/corridorkey_v2.safetensors.metadata"
+    meta.write_text("beef\netag\n1.0\n")
+    done = _setup(place, "--check")
+    assert done.returncode == 1
+    assert "corridorkey_v2.safetensors" in done.stderr
+
+
+def test_runs_through_bash_and_with_a_relative_folder(place):
+    shutil.move(place / "ck", place / "repo/ck")
+    done = _setup(place, install="ck", command=("bash", "setup.sh"))
+
+    assert done.returncode == 0, done.stderr
+    assert f'"{place}/repo/ck/.venv/bin/python"' in (place / "bin/klecks-key").read_text()
+
+
+def test_a_foreign_starter_stays(place):
+    starter = place / "bin/klecks-key"
+    starter.parent.mkdir()
+    starter.write_text("#!/bin/sh\necho mine\n")
+    starter.chmod(0o755)
+
+    assert _setup(place, "--check").returncode == 1
+    assert _setup(place).returncode == 1
+    assert "mine" in starter.read_text()
+
+
+def test_a_starter_of_a_moved_repository_is_made_again(place):
+    _setup(place)
+    shutil.move(place / "repo", place / "elsewhere")
+    (place / "elsewhere").rename(place / "new")
+    (place / "repo").symlink_to(place / "new")  # `_setup` runs there
+
+    assert _setup(place, "--check", command=(str(place / "new/setup.sh"),)).returncode == 1
+    assert _setup(place, command=(str(place / "new/setup.sh"),)).returncode == 0
+    assert str(place / "new/klecks_key/serve.py") in (place / "bin/klecks-key").read_text()

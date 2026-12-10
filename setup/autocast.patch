@@ -1,0 +1,15 @@
+diff --git a/corridorkey/blocks.py b/corridorkey/blocks.py
+index 02841a9..5b235e8 100644
+--- a/corridorkey/blocks.py
++++ b/corridorkey/blocks.py
+@@ -894,7 +894,9 @@ def _sdpa_with_region_groups(
+             batch_windows, device=q.device, dtype=torch.long) * num_windows
+         return (idx.unsqueeze(0) + offsets.unsqueeze(1)).reshape(-1)
+ 
+-    out = torch.zeros_like(q)
++    # Klecks patch: under autocast SDPA returns the autocast dtype, not q's.
++    out_dtype = torch.get_autocast_dtype(q.device.type) if torch.is_autocast_enabled(q.device.type) else q.dtype
++    out = torch.zeros_like(q, dtype=out_dtype)
+     if full_idx:
+         win_idx = _batched_windows(full_idx)
+         out.index_copy_(
