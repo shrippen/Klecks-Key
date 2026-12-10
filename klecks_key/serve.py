@@ -55,21 +55,30 @@ def main() -> None:
     os.environ.setdefault(INSTALL_ENV, str(INSTALL))
     sys.path.insert(0, str(INSTALL))
     # Late: torch takes seconds, and a second service must not wait for it.
+    import journal
     import link
     import plan
     from service import CardLock, Service
 
-    if FAKE in sys.argv[1:]:
-        from fake import FakeKeyer as Keyer
-    else:
-        from keeper import Keeper as Keyer
-
+    journal.to_stderr()
+    fake = FAKE in sys.argv[1:]
+    if not fake:
+        journal.to_file()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # as an error where it works: it stops a download, the socket goes
-    hello = {"service": link.SERVICE_VERSION, "loop": plan.LOOP_VERSION, "commit": commit()}
     try:
+        if fake:
+            from fake import FakeKeyer as Keyer
+        else:
+            from keeper import Keeper as Keyer
+        hello = {"service": link.SERVICE_VERSION, "loop": plan.LOOP_VERSION, "commit": commit()}
+        journal.log.info("the service began: %s", hello)
         Service(Keyer(), hello, CardLock(place / CARD_LOCK)).run(listener)
+    except Exception:
+        journal.log.exception("the service broke off")
+        raise
     finally:
         path.unlink(missing_ok=True)
+        journal.log.info("the service ended")
 
 
 if __name__ == "__main__":

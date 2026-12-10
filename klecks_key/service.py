@@ -11,7 +11,6 @@ import collections
 import fcntl
 import queue
 import socket
-import sys
 import threading
 import time
 import traceback
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Protocol
 
 import link
+from journal import log
 from link import Link, Refused
 
 READ_AHEAD = 8  # frames of a clip waiting here; the loop has its own queue
@@ -57,6 +57,7 @@ class CardLock:
 
 
 TEXT_LIMIT = 2000  # characters of a failure's trace that go to the client: its end
+SAID = ("ask", "id", "width", "height", "frames", "window", "scale")  # what the log says of a job
 HELD_TEXT = "the card is kept for another program"
 
 
@@ -114,7 +115,11 @@ class Task:
         self.check()
         self.answer(link.LOADING)
 
+    def __str__(self) -> str:
+        return str({name: self.job[name] for name in SAID if name in self.job})
+
     def refuse(self, reason: str, text: str) -> None:
+        log.info("%s: %s, %s", self, reason, text.rpartition("\n")[2])
         self.answer(link.REFUSED, reason=reason, text=text)
 
     def check(self) -> None:
@@ -173,7 +178,7 @@ def _why(error: Exception) -> tuple[str, str]:
     """Reason and text of the refusal for what a keyer raised."""
     if isinstance(error, Refused):
         return error.reason, str(error)
-    traceback.print_exception(error, file=sys.stderr)
+    log.error("a job failed", exc_info=error)
     if isinstance(error, (KeyError, TypeError, ValueError)):
         return link.BAD, repr(error)
     return link.FAILED, "".join(traceback.format_exception(error)).strip()[-TEXT_LIMIT:]
@@ -311,6 +316,7 @@ class Service:
             if not task.cancelled.is_set():
                 self._keyer.drop()
                 self._card.free()
+                log.info("the card was released for another program")
                 self._quiet_until = time.monotonic() + self._quiet
         if task.cancelled.is_set():
             return task.refuse(link.CANCELLED, "stopped")
@@ -385,6 +391,7 @@ class Service:
                 idle = time.monotonic() - self._last_use
                 if self._card.held and idle >= self._park_after:
                     self._keyer.park()
+                    log.info("no job for long: the model left the card")
                     self._card.free()
                 if self._ended or idle >= self._end_after:
                     return None
@@ -393,11 +400,13 @@ class Service:
             return self._running
 
     def _do(self, task: Task) -> None:
+        began = time.monotonic()
         try:
             task.check()
             if not self._keyer.loaded:
                 task.loading()
                 self._keyer.load(task.loading)
+                log.info("the model was loaded in %.1f s", time.monotonic() - began)
             if task.is_clip:
                 self._keyer.clip(task.job, task.plates(), Clip(task))
                 task.answer(link.DONE)
@@ -405,6 +414,7 @@ class Service:
                 used, pixels = self._keyer.frame(task.job, task.pixels)
                 task.check()
                 task.answer(link.DONE, pixels, **used)
+            log.info("%s: done in %.1f s", task, time.monotonic() - began)
         except Cancelled:
             task.refuse(task.stopped, "stopped")
         except Exception as error:

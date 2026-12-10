@@ -538,6 +538,27 @@ def test_estimate_that_fails_is_answered(running):
     assert head(client)["reason"] == "failed"
 
 
+def test_the_log_tells_how_each_job_went(running, caplog, monkeypatch):
+    """One line per job, with its size and outcome; the trace of a failure, which its client may throw away."""
+    monkeypatch.setattr(service.log, "propagate", True)
+    caplog.set_level("INFO", logger=service.log.name)
+    client = running.client()
+    client.send({"ask": "frame", "id": 1, "height": 4, "width": 6, "scale": 0.5}, b"pixels")
+    assert answer(client)["status"] == "done"
+
+    def frame(job, pixels):
+        raise RuntimeError("CUDA out of memory")
+
+    running.keyer.frame = frame
+    client.send({"ask": "frame", "id": 2, "height": 4, "width": 6}, b"pixels")
+    assert head(client)["reason"] == "failed"
+    until(lambda: "'id': 2" in caplog.text)
+    said = [record.getMessage() for record in caplog.records]
+    assert any(one.startswith("{'ask': 'frame', 'id': 1, 'width': 6, 'height': 4, 'scale': 0.5}: done in ") for one in said), said
+    assert "{'ask': 'frame', 'id': 2, 'width': 6, 'height': 4}: failed, RuntimeError: CUDA out of memory" in said
+    assert "Traceback" in caplog.text and "pixels" not in "".join(said)
+
+
 SERVE = Path(service.__file__).with_name("serve.py")
 
 

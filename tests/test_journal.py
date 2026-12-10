@@ -1,0 +1,52 @@
+"""The service's log file: what stands in it, that it stays small, and that keying goes on without it."""
+
+import logging
+
+import journal
+import pytest
+from test_service import PATIENCE_S, start
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    monkeypatch.setenv(journal.STATE_ENV, str(tmp_path / "state"))
+    before = list(journal.log.handlers)
+    yield tmp_path / "state"
+    for handler in set(journal.log.handlers) - set(before):
+        journal.log.removeHandler(handler)
+        handler.close()
+
+
+def test_a_service_that_cannot_begin_says_why(state, tmp_path):
+    """CorridorKey is not installed there: clients only see that nobody answers."""
+    (tmp_path / "torch.py").write_text("raise ImportError('no torch here')")
+    assert start(tmp_path).wait(PATIENCE_S) != 0
+    written = journal.path().read_text()
+    assert "the service broke off" in written and "ImportError" in written
+
+
+def test_the_stand_in_leaves_the_log_alone(state, tmp_path):
+    proc = start(tmp_path, "--fake")
+    try:
+        with pytest.raises(Exception, match="timed out"):
+            proc.wait(1)
+    finally:
+        proc.terminate()
+        proc.wait()
+    assert not journal.path().exists()
+
+
+def test_the_log_stays_small(state, monkeypatch):
+    monkeypatch.setattr(journal, "SIZE_LIMIT", 1000)
+    monkeypatch.setattr(journal.log, "level", logging.INFO)
+    journal.to_file()
+    for number in range(200):
+        journal.log.info("line %d of a long day", number)
+    files = sorted(path.name for path in journal.path().parent.iterdir())
+    assert files == ["service.log", "service.log.1", "service.log.2"]
+    assert "line 199 " in journal.path().read_text()
+
+
+def test_without_a_place_for_it(state):
+    state.write_text("a file where the folder should be")
+    journal.to_file()
