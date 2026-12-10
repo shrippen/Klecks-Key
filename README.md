@@ -1,0 +1,47 @@
+# klecks-key
+
+Green screen keying for [Klecks](https://git.arianw.de/shrippen/Klecks) with **CorridorKey 2.0** by Corridor Digital.
+A part of Klecks in its own repository for one reason: it is derived from CorridorKey and so under CorridorKey's
+licence, not under Klecks' MIT licence. Read `NOTICE.md` before passing anything on.
+
+It takes frames in Linear Rec.709 and gives back the alpha and the foreground. Despill, checkerboard, files and
+everything the user sees are the business of the program that asks.
+
+## Needs
+
+- Linux, an NVIDIA card. At 1080p a window of 24 frames takes about 9 GB, 48 frames about 15 GB.
+- `git`, and `uv` or Python 3.12.
+- 12 GB of room.
+
+## Set up
+
+```sh
+./setup.sh           # may be run again, what is right stays
+./setup.sh --check   # only looks
+```
+
+It fetches CorridorKey from its makers at the commit this repository was measured with, the models from their
+publishers, and puts CorridorKey's Python beside them, with the package versions of `setup/constraints.txt`. All of it
+lies in `~/.local/share/klecks/corridorkey` (`CORRIDORKEY_DIR` names another place).
+
+`setup/autocast.patch` corrects one place in CorridorKey that stops with an error under mixed precision with the PyTorch
+used here.
+
+## What is here
+
+`ARCHITECTURE.md` says what each file is for. Today that is the render loop (`klecks_key/render.py`), talked to through
+pipes (`klecks_key/protocol.py`); the service on a socket follows.
+
+## Versions
+
+- `LOOP_VERSION` (`plan.py`) rises when the same clip would come out different. A program that continues a half
+  finished clip compares it.
+- The CorridorKey commit and the weights stand in `setup.sh`.
+
+## Tests
+
+```sh
+uv run --no-project --python 3.12 --with pytest --with numpy pytest
+```
+
+Tests that need CorridorKey run in its own Python and skip themselves when it is not set up. None needs the card.
