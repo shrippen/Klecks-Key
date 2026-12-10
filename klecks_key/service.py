@@ -69,6 +69,9 @@ class Keyer(Protocol):
 
     loaded: bool  # the model is in memory
 
+    def load(self, still: Callable[[], None]) -> None:
+        """Into memory; asked before a job when it is not `loaded`. `still` goes on telling the client, or raises Cancelled."""
+
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
         """One frame: what was used (for the answer's head) and the key."""
 
@@ -106,6 +109,10 @@ class Task:
             self.link.send({"id": self.job.get("id"), "status": status, **more}, pixels)
         except OSError:
             self.cancelled.set()
+
+    def loading(self) -> None:
+        self.check()
+        self.answer(link.LOADING)
 
     def refuse(self, reason: str, text: str) -> None:
         self.answer(link.REFUSED, reason=reason, text=text)
@@ -389,7 +396,8 @@ class Service:
         try:
             task.check()
             if not self._keyer.loaded:
-                task.answer(link.LOADING)
+                task.loading()
+                self._keyer.load(task.loading)
             if task.is_clip:
                 self._keyer.clip(task.job, task.plates(), Clip(task))
                 task.answer(link.DONE)

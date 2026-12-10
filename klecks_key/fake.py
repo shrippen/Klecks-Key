@@ -15,6 +15,9 @@ SOFTNESS = 8.0  # how quickly more green than red and blue turns into background
 class FakeKeyer:
     loaded = True
 
+    def load(self, still) -> None:
+        pass
+
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
         return link.used(job), _key(job, pixels)
 

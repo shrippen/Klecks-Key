@@ -9,7 +9,9 @@ a clip changes the model's groups per cycle, as `render.py` does.
 import gc
 import math
 import os
-from collections.abc import Iterator
+import signal
+import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +29,8 @@ WEIGHTS_GB = 5.5  # the groups together, beside what the largest of them needs t
 PLATE = np.float16
 KEY_CHANNELS = 4
 MIN_WINDOW = 2
+SETUP = Path(__file__).resolve().parents[1] / "setup.sh"
+STILL_S = 10.0  # how often a client hears that the models still come
 ROUNDING = 1e-6  # 1080 x 2/3 is 720, not 721
 
 
@@ -140,6 +144,24 @@ def _inner(job: dict) -> tuple[int, int]:
     return tuple(math.ceil(job[side] * scale - ROUNDING) for side in ("height", "width"))
 
 
+def fetch_models(still: Callable[[], None]) -> None:
+    """Has `setup.sh` fetch the models that are missing, from their makers; nothing when all are there."""
+    run = subprocess.Popen([SETUP, "--models"], stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        while True:
+            try:
+                code = run.wait(STILL_S)
+                break
+            except subprocess.TimeoutExpired:
+                still()
+    except BaseException:
+        os.killpg(run.pid, signal.SIGTERM)  # the download is a child of the script; what is there stays for the next time
+        run.wait()
+        raise
+    if code:
+        raise link.Refused(link.FAILED, "the models are missing and could not be fetched, see the service's output")
+
+
 class Keeper:
     def __init__(self):
         self._model = None
@@ -147,6 +169,13 @@ class Keeper:
     @property
     def loaded(self) -> bool:
         return self._model is not None
+
+    def load(self, still: Callable[[], None]) -> None:
+        fetch_models(still)
+        model = load_model(RuntimePaths.from_package(Path(os.environ[render.INSTALL_ENV]), None), device=render.DEVICE)
+        configure_low_vram_inference(model, InferenceConfig())
+        self._model = model
+        self.park()
 
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
         answer: list = []
@@ -194,21 +223,13 @@ class Keeper:
         height, width = size = _inner(job)
         plates = Plates(frames, job, size)
         inner = job | {"height": height, "width": width, "stride": max(1, job["window"] // 2)}
-        loop = ServedLoop(inner, self._loaded(), plates, Keys((job["height"], job["width"]), give), clip, resident)
+        loop = ServedLoop(inner, self._model, plates, Keys((job["height"], job["width"]), give), clip, resident)
         plates.loop = loop
         try:
             with torch.no_grad():
                 loop.run()
         finally:
             plates.loop = None  # they hold each other: a job that failed would stay on the card
-
-    def _loaded(self):
-        if self._model is None:
-            model = load_model(RuntimePaths.from_package(Path(os.environ[render.INSTALL_ENV]), None), device=render.DEVICE)
-            configure_low_vram_inference(model, InferenceConfig())
-            self._model = model
-            self.park()
-        return self._model
 
     def _budget_gb(self, job: dict) -> float:
         """What this process may use: free now or its own already, at most the client's share of the card."""

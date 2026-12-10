@@ -103,3 +103,47 @@ def test_failed_clip_leaves_nothing_behind():
     done = python("-c", FAIL_SCRIPT)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {"left": 0, "window": 0}
+
+
+# The models are missing: a stand-in for setup.sh "downloads" them, fails, or takes for ever.
+FETCH_SCRIPT = """
+import json, sys
+from pathlib import Path
+import keeper, link
+from service import Cancelled
+
+place = Path(sys.argv[1])
+found = {}
+
+
+def fetch(name, script, still=lambda: None):
+    keeper.SETUP = place / name
+    keeper.SETUP.write_text("#!/bin/sh\\n" + script)
+    keeper.SETUP.chmod(0o755)
+    keeper.STILL_S = 0.1
+    try:
+        keeper.fetch_models(still)
+        found[name] = "there"
+    except (Cancelled, link.Refused) as error:
+        found[name] = type(error).__name__
+
+
+def stop():
+    raise Cancelled
+
+
+fetch("good", f'echo "$1" > {place}/asked')
+fetch("bad", "exit 1")
+fetch("slow", f"echo $$ > {place}/pid; sleep 600", stop)
+found["asked"] = (place / "asked").read_text().strip()
+found["left"] = (place / "pid").exists() and Path("/proc", (place / "pid").read_text().strip()).exists()
+print(json.dumps(found))
+"""
+
+
+@needs_install
+def test_missing_models_are_fetched(tmp_path):
+    done = python("-c", FETCH_SCRIPT, str(tmp_path))
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found == {"good": "there", "bad": "Refused", "slow": "Cancelled", "asked": "--models", "left": False}

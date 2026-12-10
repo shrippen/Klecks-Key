@@ -4,6 +4,7 @@
 #
 #   ./setup.sh           set up
 #   ./setup.sh --check   only say whether everything is in place (exit 1 when not)
+#   ./setup.sh --models  only the models that are missing; the service asks for this before it loads them
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -154,6 +155,18 @@ packages() {
     "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
 }
 
+# From CorridorKey's own repository and the publishers it names, by its own script.
+fetch_models() {
+    "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+}
+
+models_only() {
+    [ -n "$(models_missing)" ] || return 0
+    at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; run $HERE/setup.sh"
+    room "$MODELS_GB"
+    fetch_models
+}
+
 starter() {
     mkdir -p "$(dirname "$STARTER")"
     starter_text > "$STARTER"
@@ -172,6 +185,10 @@ if [ "${1:-}" = --check ]; then
     check
     exit 0
 fi
+if [ "${1:-}" = --models ]; then
+    models_only
+    exit 0
+fi
 [ $# -eq 0 ] || fail "unknown argument: $1"
 if [ -e "$STARTER" ] && ! grep -q "$STARTER_MARK" "$STARTER"; then
     fail "$STARTER is not from klecks-key; move it away, or name another place in KLECKS_KEY_STARTER"
@@ -182,6 +199,6 @@ no_models="$(models_missing)"
 room $(( (${#no_packages} > 0) * PACKAGES_GB + (${#no_models} > 0) * MODELS_GB ))
 fetch
 [ -z "$no_packages" ] || packages
-[ -z "$no_models" ] || "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+[ -z "$no_models" ] || fetch_models
 starter
 check

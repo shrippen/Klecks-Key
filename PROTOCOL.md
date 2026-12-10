@@ -89,8 +89,9 @@ refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
 **`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
 refused (`busy`) when a job of anybody waits or runs.
 
-`{"id", "status": "loading"}` may come before the first answer of a job: the model is being loaded, which takes 20 seconds
-to some minutes. A client that takes nothing for 60 seconds is hung up. Nothing is remembered from one job to the next.
+`{"id", "status": "loading"}` may come before the first answer of a job, once or again and again: the model is being loaded,
+which takes 20 seconds to some minutes. When its files are missing they are downloaded first (5 GB); then it comes every 10
+seconds. A client that takes nothing for 60 seconds is hung up. Nothing is remembered from one job to the next.
 
 ## Refusals
 

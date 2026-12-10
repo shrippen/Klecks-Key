@@ -149,3 +149,20 @@ def test_a_starter_of_a_moved_repository_is_made_again(place):
     assert _setup(place, "--check", command=(str(place / "new/setup.sh"),)).returncode == 1
     assert _setup(place, command=(str(place / "new/setup.sh"),)).returncode == 0
     assert str(place / "new/klecks_key/serve.py") in (place / "bin/klecks-key").read_text()
+
+
+def test_models_alone(place):
+    """What the service asks for when a model is gone: only that is fetched, from the makers' script."""
+    script = place / "ck/scripts/download_weights.py"
+    script.parent.mkdir()
+    script.write_text("")
+    weights = place / "ck/weights/corridorkey_v2.safetensors"
+    python = place / "ck/.venv/bin/python"
+    python.write_text(PYTHON + f'echo "$@" >> {place}/asked\necho x > {weights}\n')
+    assert _setup(place, "--models").returncode == 0
+    assert not (place / "asked").exists(), "nothing is missing"
+
+    weights.unlink()
+    assert _setup(place, "--models").returncode == 0
+    assert (place / "asked").read_text() == f"{script} --corridorkey_revision {WEIGHTS}\n"
+    assert not (place / "bin/klecks-key").exists()

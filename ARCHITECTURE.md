@@ -18,7 +18,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/link.py` | The bytes on the socket: how a message is framed, the names of jobs, answers and refusal reasons, `SERVICE_VERSION`. |
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
-| `klecks_key/keeper.py` | The keyer with the model: loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (the model's resolution and back, a hint on any frame, what fits the card). |
+| `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (the model's resolution and back, a hint on any frame, what fits the card). |
 | `klecks_key/render.py` | The loop over one job: frames in, window by window through the model's groups, each finished frame out at once. |
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
 | `klecks_key/fake.py`, `example.py` | For writing a client: a keyer without model or card (`serve.py --fake`), and a whole client in 30 lines. |
@@ -62,6 +62,8 @@ Each block uses only what its arrow points to.
   the interface, and `link.py` for the refusal reasons. `serve.py` alone puts them together.
 - `render.py` knows no socket and no service: frames come from something with `get`, results go to something
   with `put`. What a client may ask beyond one plain run of the loop is `keeper.py`'s.
+- No model is in this repository. `keeper.py` calls `setup.sh --models` before it loads them, which fetches what is
+  missing from CorridorKey's makers and the publishers they name; nothing else here uses the network.
 - CorridorKey's code is used as installed, never copied here, and changed only by `setup/autocast.patch`. Its
   private functions are borrowed in `render.py` only.
 - One job has the model at a time, in the order asked. Every wait ends when the client hangs up, or another

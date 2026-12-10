@@ -20,9 +20,12 @@ everything the user sees are the business of the program that asks.
 ./setup.sh --check   # only looks
 ```
 
-It fetches CorridorKey from its makers at the commit this repository was measured with, the models from their
-publishers, and puts CorridorKey's Python beside them, with the package versions of `setup/constraints.txt`. All of it
+It fetches CorridorKey from its makers ([CorridorKey2.0](https://github.com/nikopueringer/CorridorKey2.0)) at the commit
+this repository was measured with, the models from
+[their page for it](https://huggingface.co/nikopueringer/CorridorKey2.0) and the publishers CorridorKey names, and puts CorridorKey's Python beside them, with the package versions of `setup/constraints.txt`. All of it
 lies in `~/.local/share/klecks/corridorkey` (`CORRIDORKEY_DIR` names another place).
+
+No model lies in this repository. When one is missing later, the service fetches it from there before its next job.
 
 `setup/autocast.patch` corrects one place in CorridorKey that stops with an error under mixed precision with the PyTorch
 used here.
