@@ -4,5 +4,6 @@
 /RULES.md export-ignore
 /REVIEW.md export-ignore
 /ARCHITECTURE.md export-ignore
+/AUDIT.md export-ignore
 /structure.baseline export-ignore
 /tools/structure-check.py export-ignore

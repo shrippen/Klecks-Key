@@ -1,7 +1,7 @@
 # Code-Audit klecks-key, 10.12.2026, Stand a438b90
 
 ## Urteil
-Das Repo ist wartbar. Die Aufgaben sind klar auf kleine Dateien verteilt, und die Importe folgen dem Bild in `ARCHITECTURE.md`. Keine Funktion und keine Datei überschreitet eine Grenze. Die 99 Tests, die ohne Grafikkarte laufen, sind grün; die Tests mit Karte (`tests/test_card.py`) liefen für dieses Audit nicht.
+Das Repo ist wartbar. Die Aufgaben sind klar auf kleine Dateien verteilt, und die Importe folgen dem Bild in `ARCHITECTURE.md` bis auf zwei Stellen (Fund 9). Keine Funktion und keine Datei überschreitet eine Grenze. Die 99 Tests, die ohne Grafikkarte laufen, sind grün; die Tests mit Karte (`tests/test_card.py`) liefen für dieses Audit nicht.
 
 Am meisten kosten heute zwei Dinge: ein alter zweiter Eingang, den kein Programm mehr benutzt, und Angaben eines Auftrags, die an vielen Stellen einzeln gelesen werden. Einen Vergleich gibt es nicht, es ist das erste Audit.
 
@@ -42,7 +42,7 @@ Laut `ARCHITECTURE.md` steht der Speicherbedarf nur in `plan.py`. Für ein Einze
 
 **Aufwand:** klein.
 
-**Risiko:** gering. `plan.py` hat Tests ohne Karte, und die verschobenen Teile lassen sich dort ebenso prüfen.
+**Risiko:** mittel, solange die Tests aus Fund 5 fehlen; mit ihnen gering. `plan.py` hat Tests ohne Karte, und die verschobenen Teile lassen sich dort ebenso prüfen.
 
 Beleg:
 - Bedarf: `klecks_key/plan.py:124-134` und `klecks_key/keeper.py:30`, `klecks_key/keeper.py:196-198`
@@ -101,7 +101,7 @@ Beleg:
 **Risiko:** keines, es kommen nur Tests dazu. Das Muster dafür gibt es in `tests/test_keeper.py` schon.
 
 Beleg:
-- ungeprüft: `klecks_key/keeper.py:94-110`, `klecks_key/keeper.py:121-146`, `klecks_key/keeper.py:193-216`
+- ungeprüft: `klecks_key/keeper.py:94-110` (davon nur das Verkleinern und die falsche Datenmenge), `klecks_key/keeper.py:121-146`, `klecks_key/keeper.py:193-216`
 - vorhandene Tests: `tests/test_keeper.py:50-64`, `tests/test_keeper.py:100-105`, `tests/test_keeper.py:157-163`
 - nur mit Karte: `tests/test_card.py:108-120`, `tests/test_card.py:160-169`
 
@@ -136,7 +136,7 @@ Eine Liste in `setup.sh` sagt, welche Modelldateien da sein müssen, eine zweite
 Beleg: `setup.sh:26-32`, `setup.sh:91-102`, `tests/test_setup.py:58`, `tests/test_setup.py:171-186`.
 
 ### 8. Die Beschreibung der Nachrichten steht zweimal, und die zweite ist unvollständig.
-`PROTOCOL.md` ist der Vertrag mit anderen Programmen. Der Kopf von `link.py` beschreibt dieselben Nachrichten noch einmal. Dort fehlen bei der Schätzung die Auflösung und der Speicheranteil. Bei „Karte freigeben“ und „Dienst beenden“ fehlt die Kennung, die laut Vertrag jede Frage hat.
+`PROTOCOL.md` ist der Vertrag mit anderen Programmen. Der Kopf von `link.py` beschreibt dieselben Nachrichten noch einmal. Dort fehlen bei der Schätzung die Auflösung und der Speicheranteil. Dort und bei „Karte freigeben“ und „Dienst beenden“ fehlt die Kennung, die laut Vertrag jede Frage hat.
 
 **Was es kostet:** Jede neue Angabe müsste an beiden Orten nachgetragen werden, und wer nur den Code liest, bekommt ein falsches Bild.
 
@@ -147,6 +147,19 @@ Beleg: `setup.sh:26-32`, `setup.sh:91-102`, `tests/test_setup.py:58`, `tests/tes
 **Risiko:** keines, es ist nur Text.
 
 Beleg: `klecks_key/link.py:3-21` (besonders `klecks_key/link.py:12-17`), `PROTOCOL.md`, Abschnitt „Jobs“.
+
+### 9. Das Bild der Schichten zeigt zwei benutzte Wege nicht.
+`ARCHITECTURE.md` sagt, jeder Baustein benutze nur, worauf sein Pfeil zeigt. Auf die Speicherrechnung (`plan.py`) zeigt nur ein Pfeil von der Rechenschleife. Auch der Teil, der das Modell hält, und das Startprogramm benutzen sie direkt.
+
+**Was es kostet:** Wer sich an das Bild hält, sucht die Rechnung für den Dienst am falschen Ort; Fund 2 verschiebt noch mehr dorthin.
+
+**Vorschlag:** Die zwei Pfeile ins Bild aufnehmen. Das ändert den Abschnitt „Layers“ und braucht die Bestätigung des Eigentümers in Worten.
+
+**Aufwand:** klein.
+
+**Risiko:** keines, es ist nur Text.
+
+Beleg: `klecks_key/keeper.py:23`, `klecks_key/serve.py:60`, `ARCHITECTURE.md`, Abschnitt „Layers“.
 
 ## Seit dem letzten Audit
 Erstes Audit, es gibt keine früheren Funde. `ARCHITECTURE.md` nennt zwei bekannte Abweichungen, beide mit dem Vermerk „Not in `AUDIT.md`“. Sie stehen jetzt in Fund 1; der Vermerk ist damit überholt.
