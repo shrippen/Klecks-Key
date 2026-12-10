@@ -1,0 +1,52 @@
+# PR-Agent settings for klecks-key (.gitea/workflows/pr-agent.yml); the rest
+# are PR-Agent's defaults.
+[config]
+git_provider = "gitea"
+response_language = "de-DE"
+# Input budget: PR-Agent shortens larger diffs to fit; 128000 left the model no room to
+# answer (Klappe #15, #19).
+max_model_tokens = 64000
+fallback_models = []
+publish_output_progress = false
+# Claude Opus 4.7+ and Claude 5 take no temperature, only adaptive thinking
+# with an effort (Opus 5.5 defaults to medium); the effort applies to other
+# reasoning models too.
+enable_claude_adaptive_thinking = true
+reasoning_effort = "high"
+# The repository rules and the review guide go along as context.
+repo_context_files = ["agent.md", "ARCHITECTURE.md", "RULES.md", "REVIEW.md"]
+
+[pr_reviewer]
+num_max_findings = 5
+require_can_be_split_review = true
+enable_review_labels_effort = false
+enable_review_labels_security = false
+extra_instructions = """
+You review pull requests of klecks-key, the green screen keying of Klecks:
+a render loop and a service around CorridorKey 2.0 (Python 3.12, PyTorch,
+one NVIDIA card). The PRs are written by an AI agent; review them as a
+careful second reader, not as their author.
+
+Report only findings that matter:
+- Bugs: a concrete input or state and the wrong result or crash it gives.
+  Name file and line.
+- Pixels: whatever changes the result of a clip raises LOOP_VERSION
+  (plan.py); pixels are linear Rec.709, the foreground neither
+  premultiplied nor despilled.
+- Memory on the card and in RAM kept longer than its frames need; state
+  of one job that reaches the next.
+- Hangs: threads that wait on each other, a job that cannot be cancelled.
+- setup.sh touching what it did not make.
+- Layering per ARCHITECTURE.md; no import between Klecks and klecks-key.
+- Licence (NOTICE.md): no CorridorKey code, weights or footage in here.
+- Missing tests for new behaviour (bug fixes: a test that failed before),
+  and docs (README.md, ARCHITECTURE.md) that the
+  change made wrong.
+- Other breaches of the repository rules (agent.md, RULES.md).
+
+Label each finding **Wichtig**, **Kleinigkeit** or **Bestand** as REVIEW.md
+defines them, at the start of its title.
+
+Skip style, naming and formatting, praise, and guesses you cannot back
+with the diff. When you find nothing that matters, say so in one line.
+"""

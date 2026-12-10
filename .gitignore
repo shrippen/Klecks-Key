@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.mp4
+*.mov
+*.MP4
+*.MOV
+*.exr
