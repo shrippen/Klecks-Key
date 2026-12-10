@@ -47,6 +47,27 @@ def test_the_log_stays_small(state, monkeypatch):
     assert "line 199 " in journal.path().read_text()
 
 
+def test_one_long_message_is_shortened(state):
+    journal.to_file()
+    journal.log.error("began %s ended", "x" * 2 * journal.SIZE_LIMIT)
+    written = journal.path().read_text()
+    assert len(written) < 2 * journal.MESSAGE_LIMIT and "began" in written and "ended" in written
+
+
+def test_nobody_else_reads_it(state):
+    journal.to_file()
+    assert journal.path().parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_job_says_nothing_on_stderr(state, capfd):
+    """A client that does not read it would stop the service once the pipe is full."""
+    journal.to_stderr(journal.OnStderr.ERRORS)
+    journal.log.info("a job")
+    journal.log.error("a failure")
+    said = capfd.readouterr().err
+    assert "a failure" in said and "a job" not in said
+
+
 def test_without_a_place_for_it(state):
     state.write_text("a file where the folder should be")
     journal.to_file()

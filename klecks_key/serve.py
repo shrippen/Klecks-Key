@@ -60,8 +60,8 @@ def main() -> None:
     import plan
     from service import CardLock, Service
 
-    journal.to_stderr()
     fake = FAKE in sys.argv[1:]
+    journal.to_stderr(journal.OnStderr.ALL if fake else journal.OnStderr.ERRORS)
     if not fake:
         journal.to_file()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # as an error where it works: it stops a download, the socket goes

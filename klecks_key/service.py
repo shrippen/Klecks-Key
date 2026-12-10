@@ -57,7 +57,9 @@ class CardLock:
 
 
 TEXT_LIMIT = 2000  # characters of a failure's trace that go to the client: its end
-SAID = ("ask", "id", "width", "height", "frames", "window", "scale")  # what the log says of a job
+SAID = ("id", "width", "height", "frames", "window", "scale")  # what the log says of a job, if it is a number
+SAID_LIMIT = 1_000_000  # no number of a job is above it
+REASON_LIMIT = 200  # characters
 HELD_TEXT = "the card is kept for another program"
 
 
@@ -98,6 +100,7 @@ class Task:
     pixels: bytearray
     cancelled: threading.Event = field(default_factory=threading.Event)
     stopped: str = link.CANCELLED  # the reason its client is told once `cancelled` is set
+    asked: float = field(default_factory=time.monotonic)
     frames: queue.Queue = field(default_factory=lambda: queue.Queue(READ_AHEAD))
 
     @property
@@ -115,11 +118,16 @@ class Task:
         self.check()
         self.answer(link.LOADING)
 
-    def __str__(self) -> str:
-        return str({name: self.job[name] for name in SAID if name in self.job})
+    def note(self, outcome: str) -> None:
+        """Into the log. Of what the client sent only numbers: the rest may be long or private."""
+        asked = self.job.get("ask")
+        ask = asked if asked in (link.ASK_FRAME, link.ASK_CLIP) else "request"
+        numbers = [(name, self.job.get(name)) for name in SAID]
+        said = [f"{name} {value:g}" for name, value in numbers if isinstance(value, (int, float)) and abs(value) < SAID_LIMIT]
+        log.info("%s %s: %s, %.1f s after it was asked", ask, ", ".join(said), outcome, time.monotonic() - self.asked)
 
     def refuse(self, reason: str, text: str) -> None:
-        log.info("%s: %s, %s", self, reason, text.rpartition("\n")[2])
+        self.note(f"{reason} ({text.rpartition('\n')[2][:REASON_LIMIT]})")
         self.answer(link.REFUSED, reason=reason, text=text)
 
     def check(self) -> None:
@@ -316,8 +324,8 @@ class Service:
             if not task.cancelled.is_set():
                 self._keyer.drop()
                 self._card.free()
-                log.info("the card was released for another program")
                 self._quiet_until = time.monotonic() + self._quiet
+                log.info("the card was released for another program")
         if task.cancelled.is_set():
             return task.refuse(link.CANCELLED, "stopped")
         task.answer(link.DONE)
@@ -371,8 +379,10 @@ class Service:
 
     def _leave(self, client: Link) -> None:
         with self._turn:
-            self._take_out(lambda task: task.link is client)
+            left = self._take_out(lambda task: task.link is client)
             self._stop(lambda task: task.link is client)
+        for task in left:
+            task.note("its client hung up before its turn")
 
     # --- the worker ---
 
@@ -391,8 +401,8 @@ class Service:
                 idle = time.monotonic() - self._last_use
                 if self._card.held and idle >= self._park_after:
                     self._keyer.park()
-                    log.info("no job for long: the model left the card")
                     self._card.free()
+                    log.info("no job for long: the model left the card")
                 if self._ended or idle >= self._end_after:
                     return None
                 self._turn.wait((self._park_after if self._card.held else self._end_after) - idle)
@@ -400,13 +410,13 @@ class Service:
             return self._running
 
     def _do(self, task: Task) -> None:
-        began = time.monotonic()
+        task.note("begins")
         try:
             task.check()
             if not self._keyer.loaded:
                 task.loading()
                 self._keyer.load(task.loading)
-                log.info("the model was loaded in %.1f s", time.monotonic() - began)
+                log.info("the model was loaded")
             if task.is_clip:
                 self._keyer.clip(task.job, task.plates(), Clip(task))
                 task.answer(link.DONE)
@@ -414,7 +424,7 @@ class Service:
                 used, pixels = self._keyer.frame(task.job, task.pixels)
                 task.check()
                 task.answer(link.DONE, pixels, **used)
-            log.info("%s: done in %.1f s", task, time.monotonic() - began)
+            task.note("its client hung up" if task.cancelled.is_set() else "done")
         except Cancelled:
             task.refuse(task.stopped, "stopped")
         except Exception as error:

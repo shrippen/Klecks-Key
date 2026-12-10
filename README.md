@@ -36,8 +36,8 @@ used here.
 The first program that asks starts the service (`~/.local/bin/klecks-key`), one per user. It leaves the card after 5
 minutes without work and ends after 30. `klecks-key --fake` runs it without model and card.
 
-What it did is in `~/.local/state/klecks-key/service.log`: when it began and ended, each job with its size, outcome and
-duration, errors with their trace. No pictures, at most 3 MB, nothing is sent. `--fake` says it on the terminal only.
+What it did is in `~/.local/state/klecks-key/service.log`: when it began and ended, each job's size when it begins and
+its outcome, errors with their trace. No pictures, about 3 MB at most, nothing is sent. `--fake` says it on the terminal only.
 
 ## Versions
 

@@ -79,7 +79,7 @@ Each block uses only what its arrow points to.
 | one job | The frames' views and features, the mattes carried between windows, the client's hints, keys half put together, frames waiting, the cancel flag. | `render.Loop`, in `keeper.py` its loop and queues, `service.Task` |
 | one connection | The socket; the clip its plates belong to. | `link.Link`, `service.py` |
 | the service | The model and where it is (card, RAM, gone); the queue, the running job, the last use, the quiet time after a `release`; the lock of the card. | `keeper.Keeper`, `service.Service`, `service.CardLock` |
-| on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, at most 3 MB): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `setup.sh`, `journal.py` |
+| on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, about 3 MB at most): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `setup.sh`, `journal.py` |
 
 Nothing of a job outlives it: no variable of a module, nothing on the keeper but the model. A client that wants
 to continue a clip later keeps `loop` and `commit` of the hello with its result.
