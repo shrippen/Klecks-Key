@@ -18,6 +18,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/link.py` | The bytes on the socket: how a message is framed, the names of jobs, answers and refusal reasons, `SERVICE_VERSION`. |
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
+| `klecks_key/journal.py` | The service's log file and what limits it. |
 | `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (the model's resolution and back, a hint on any frame, what fits the card). |
 | `klecks_key/render.py` | The loop over one job: frames in, window by window through the model's groups, each finished frame out at once. |
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
@@ -53,13 +54,13 @@ Each block uses only what its arrow points to.
   frames its messages itself (`example.py`). `PROTOCOL.md` is the contract; code that differs from it is a bug.
 - Out go only alpha and the raw foreground, at the plate's size. No despill, cutout or checkerboard, no picture
   file read or written, no sentence for a user: a refusal carries a reason for the program and a text for a log.
-- torch and the `corridorkey` package are imported by `render.py` and `keeper.py` only. `link.py`, `service.py`,
-  `serve.py` and `plan.py` use the standard library only, `fake.py` and `example.py` numpy besides. The reasons:
+- torch and the `corridorkey` package are imported by `render.py` and `keeper.py` only. `link.py`, `journal.py`,
+  `service.py`, `serve.py` and `plan.py` use the standard library only, `fake.py` and `example.py` numpy besides. The reasons:
   the socket must be open and a second service gone before torch is loaded (seconds), so `serve.py` imports the
   rest late; the tests of the queue and of the plan, and `--fake` for a client's author, run without CorridorKey
   and without a card.
 - `service.py` knows a keyer only as `Keyer` and imports neither `keeper.py` nor `fake.py`; they import it for
-  the interface, and `link.py` for the refusal reasons. `serve.py` alone puts them together.
+  the interface, and `link.py` for the refusal reasons. `serve.py`, `service.py` and `keeper.py` write to `journal.py`'s log. `serve.py` alone puts them together.
 - `render.py` knows no socket and no service: frames come from something with `get`, results go to something
   with `put`. What a client may ask beyond one plain run of the loop is `keeper.py`'s.
 - No model is in this repository. `keeper.py` calls `setup.sh --models` before it loads them, which fetches what is
@@ -78,7 +79,7 @@ Each block uses only what its arrow points to.
 | one job | The frames' views and features, the mattes carried between windows, the client's hints, keys half put together, frames waiting, the cancel flag. | `render.Loop`, in `keeper.py` its loop and queues, `service.Task` |
 | one connection | The socket; the clip its plates belong to. | `link.Link`, `service.py` |
 | the service | The model and where it is (card, RAM, gone); the queue, the running job, the last use, the quiet time after a `release`; the lock of the card. | `keeper.Keeper`, `service.Service`, `service.CardLock` |
-| on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation. No settings, no results, no record of jobs. | `serve.py`, `setup.sh` |
+| on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, about 3 MB at most): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `setup.sh`, `journal.py` |
 
 Nothing of a job outlives it: no variable of a module, nothing on the keeper but the model. A client that wants
 to continue a clip later keeps `loop` and `commit` of the hello with its result.

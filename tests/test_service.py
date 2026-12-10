@@ -538,6 +538,68 @@ def test_estimate_that_fails_is_answered(running):
     assert head(client)["reason"] == "failed"
 
 
+@pytest.fixture
+def said(caplog, monkeypatch):
+    """What the log says so far."""
+    monkeypatch.setattr(service.log, "propagate", True)
+    caplog.set_level("INFO", logger=service.log.name)
+    return lambda: "\n".join(record.getMessage() for record in caplog.records)
+
+
+def test_the_log_tells_how_each_job_went(running, said, caplog):
+    """A line when a job begins, as the service may die in it, and one with its outcome; the trace of a failure."""
+    client = running.client()
+    ask_frame(client, 1, height=4, width=6, scale=0.5)
+    assert answer(client)["status"] == "done"
+    until(lambda: "frame id 1, width 6, height 4, scale 0.5: done, " in said())
+    assert "frame id 1, width 6, height 4, scale 0.5: begins" in said()
+
+    def frame(job, pixels):
+        raise RuntimeError("CUDA out of memory")
+
+    running.keyer.frame = frame
+    ask_frame(client, 2)
+    assert head(client)["reason"] == "failed"
+    assert "frame id 2: failed (RuntimeError: CUDA out of memory), " in said()
+    assert "Traceback" in caplog.text and "pixels" not in said()
+
+
+def test_the_log_tells_of_clients_that_went(running, said):
+    """One that hung up while its key was sent has no key; one that waited had no turn."""
+    running.keyer.gate.clear()
+    first, second = running.client(), running.client()
+    ask_frame(first, 1)
+    until(running.keyer.began.is_set)
+    ask_frame(second, 2)
+    until(lambda: len(running.service._waiting) == 1)
+    second.close()
+    until(lambda: "frame id 2: its client hung up before its turn, " in said())
+
+    running.keyer.frame = None  # the first is in the old one
+    first.close()
+    running.keyer.gate.set()
+    until(lambda: "frame id 1: " in said().partition("begins")[2])
+    assert "frame id 1: done" not in said()
+
+
+def test_a_message_without_a_job_is_refused(running):
+    client = running.client()
+    client.send({"id": 1})
+    assert head(client)["reason"] == "bad"
+
+
+def test_a_client_cannot_fill_the_log(running, said):
+    """Only sizes and numbers of a job are written; what else it sends may be long, private or deep."""
+    deep = []
+    for _ in range(900):
+        deep = [deep]
+    client = running.client()
+    ask_frame(client, "/home/x/secret.mov" * 1000, width=deep, height=10**40, window=True)
+    answer(client)
+    until(lambda: "done" in said())
+    assert "secret" not in said() and len(said()) < 500, len(said())
+
+
 SERVE = Path(service.__file__).with_name("serve.py")
 
 

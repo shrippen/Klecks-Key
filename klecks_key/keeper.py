@@ -11,7 +11,6 @@ import math
 import os
 import signal
 import subprocess
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -25,6 +24,7 @@ import plan
 import protocol
 import render
 from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
+from journal import log
 from service import TEXT_LIMIT, Clip
 
 WEIGHTS_GB = 5.5  # the groups together, beside what the largest of them needs to work
@@ -164,7 +164,7 @@ def fetch_models(still: Callable[[], None]) -> None:
     if code:
         said.seek(0)
         text = said.read().strip()
-        print(text, file=sys.stderr)
+        log.error("the models could not be fetched:\n%s", text)
         raise link.Refused(link.FAILED, "the models could not be fetched: " + text[-TEXT_LIMIT:])
 
 

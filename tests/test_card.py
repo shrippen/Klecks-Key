@@ -47,7 +47,7 @@ def serving(tmp_path_factory):
     if card_free_gb() < NEED_GB:
         pytest.skip("the card is in use")
     runtime = tmp_path_factory.mktemp("run")
-    proc = subprocess.Popen([PYTHON, LOOP / "serve.py"], env=ENVIRONMENT | {"XDG_RUNTIME_DIR": str(runtime)})
+    proc = subprocess.Popen([PYTHON, LOOP / "serve.py"], env=ENVIRONMENT | {"XDG_RUNTIME_DIR": str(runtime), "XDG_STATE_HOME": str(runtime)})
     path = runtime / "klecks-key" / "key.sock"
     end = time.monotonic() + START_S
     while not path.exists():
