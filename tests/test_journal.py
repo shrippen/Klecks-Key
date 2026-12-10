@@ -1,10 +1,11 @@
 """The service's log file: what stands in it, that it stays small, and that keying goes on without it."""
 
 import logging
+import subprocess
 
 import journal
 import pytest
-from test_service import PATIENCE_S, start
+from test_service import PATIENCE_S, connect, start, until
 
 
 @pytest.fixture
@@ -57,6 +58,29 @@ def test_one_long_message_is_shortened(state):
 def test_nobody_else_reads_it(state):
     journal.to_file()
     assert journal.path().parent.stat().st_mode & 0o777 == 0o700
+
+
+KEEPER = """
+class Keeper:
+    loaded = True
+    def frame(self, job, pixels): return {}, b"key"
+    def park(self): pass
+"""
+
+
+def test_the_service_with_a_model_is_quiet_on_stderr(state, tmp_path):
+    """Its jobs are in the file only; a pipe nobody reads would fill up and stop it."""
+    (tmp_path / "keeper.py").write_text(KEEPER)  # found first, as the installation is
+    proc = start(tmp_path, stderr=subprocess.PIPE)
+    try:
+        client = connect(tmp_path)
+        client.receive()
+        client.send({"ask": "frame", "id": 5}, b"pixels")
+        assert client.receive()[0]["status"] == "done"
+        until(lambda: "frame id 5: done" in journal.path().read_text())
+    finally:
+        proc.terminate()
+    assert proc.communicate()[1] == b""
 
 
 def test_a_job_says_nothing_on_stderr(state, capfd):
