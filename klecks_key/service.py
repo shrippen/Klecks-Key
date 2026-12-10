@@ -117,8 +117,11 @@ class Task:
     def end(self) -> None:
         """Nothing more is done with it; plates that still come are read and forgotten."""
         self.cancelled.set()
-        while not self.frames.empty():
-            self.frames.get_nowait()
+        try:
+            while True:
+                self.frames.get_nowait()
+        except queue.Empty:  # not asked before: another thread may be emptying it, too
+            pass
 
     def feed(self, message: tuple[dict, bytearray]) -> None:
         """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job or the client."""

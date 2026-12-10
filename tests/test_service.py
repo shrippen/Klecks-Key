@@ -457,6 +457,14 @@ def test_ended_clip_keeps_no_plate_that_waited(running):
     assert task.frames.empty()
 
 
+def test_two_threads_may_end_a_job():
+    """The worker and the connection's thread empty the same queue; the last plate may be gone after a look at it."""
+    task = service.Task(None, {"ask": "clip"}, bytearray())
+    task.frames.empty = lambda: False  # as it was before the other thread took the plate
+    task.end()
+    assert task.cancelled.is_set()
+
+
 def test_key_cut_short_ends_the_connection(running, monkeypatch):
     """Nothing may follow half a key: the client would take it for the rest."""
     running.keyer.loaded = True
