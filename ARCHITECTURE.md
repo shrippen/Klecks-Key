@@ -112,8 +112,8 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 
 - `render.py` can still be started on its own and talked to through pipes (`main`, the two pipe threads, the
   progress lines, `protocol.py`), for Klecks' driver before it speaks to the service. When the driver does, that
-  entry and `protocol.py` go; the names of the two outputs (`Output`, `RGB`) move into `render.py`. (Not in
-  `AUDIT.md`.)
+  entry and `protocol.py` go; the names of the two outputs (`Output`, `RGB`) move into `render.py`. (`AUDIT.md`,
+  finding 1.)
 - For that entry the loop still renders cutout and checkerboard, despills, reads a hint from a picture file and
-  prints progress lines; the service asks it for alpha and foreground only. Goes with the pipe entry. (Not in
-  `AUDIT.md`.)
+  prints progress lines; the service asks it for alpha and foreground only. Goes with the pipe entry. (`AUDIT.md`,
+  finding 1.)
