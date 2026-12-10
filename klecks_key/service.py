@@ -124,10 +124,13 @@ class Task:
         """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job or the client."""
         while not self.cancelled.is_set():
             try:
-                return self.frames.put(message, timeout=LOOK_S)
+                self.frames.put(message, timeout=LOOK_S)
+                break
             except queue.Full:
                 if self.link.gone():
                     raise link.Broken("hung up with plates unread") from None
+        if self.cancelled.is_set():
+            self.end()  # it may have ended while this plate waited
 
     def plates(self) -> Iterator[tuple[dict, bytearray]]:
         for _ in range(self.job["frames"]):
@@ -283,7 +286,7 @@ class Service:
         with self._turn:
             self._releasing.append(task)
             refused = self._take_out(lambda _: True)
-            if self._running is not None and task.job.get("stop"):
+            if self._running is not None and task.job.get("stop") and not self._running.cancelled.is_set():
                 self._running.stopped = link.HELD
                 self._running.cancelled.set()
         for other in refused:  # each on its own: a client that does not read must not hold up the release

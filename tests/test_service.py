@@ -401,6 +401,21 @@ def test_stopped_by_a_release_that_is_given_up(running):
     assert head(keying)["reason"] == "held"
 
 
+def test_own_cancel_stays_the_reason(running):
+    """A release that comes after it changes nothing."""
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    client, klecks = running.client(), running.client()
+    ask_frame(client, 1)
+    assert running.keyer.began.wait(PATIENCE_S)
+    client.send({"ask": "cancel", "id": 1})
+    until(lambda: running.service._running.cancelled.is_set())
+    klecks.send({"ask": "release", "id": 2, "stop": True})
+    until(lambda: running.service._releasing)
+    running.keyer.gate.set()
+    assert head(client)["reason"] == "cancelled"
+
+
 def test_cancelled_frame_gives_no_key(running):
     running.keyer.loaded = True
     running.keyer.gate.clear()
@@ -424,6 +439,21 @@ def test_ended_clip_keeps_no_plates(running):
     client.send({"ask": "cancel", "id": 7})
     assert [head(client)["status"] for _ in range(2)] == ["started", "refused"]
     until(lambda: running.service._running is None)
+    assert task.frames.empty()
+
+
+def test_ended_clip_keeps_no_plate_that_waited(running):
+    """The connection's thread waits with one more plate when the clip ends."""
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    client, klecks = running.client(), running.client()
+    ask_clip(client, 3 * service.READ_AHEAD)
+    until(lambda: running.service._running is not None and running.service._running.frames.full())
+    task = running.service._running
+    klecks.send({"ask": "release", "id": 1, "stop": True})
+    assert head(klecks)["status"] == "done"
+    client.send({"ask": "sing", "id": 9})  # answered once all plates are read
+    assert [head(client)["status"] for _ in range(3)] == ["started", "refused", "refused"]
     assert task.frames.empty()
 
 

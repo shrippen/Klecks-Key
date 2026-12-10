@@ -82,8 +82,9 @@ in its turn: behind the plates of a clip it counts when the service has taken th
 cancels all jobs of the connection: the way to stop a clip that still sends plates.
 
 **`release`**: empties the card and the memory; what waits is refused, what runs ends first, or with `"stop": true`
-after the window it is in and the key being sent. Meanwhile everybody is refused (`held`).
-Answer: `done`. Hanging up or `cancel` withdraws it.
+at the next point where it can stop. Until then may pass: the loading of the model, the first stage of a cycle (about 96
+frames), one window, and the key being sent. So wait for the answer, without a short time limit. Meanwhile everybody is
+refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
 
 **`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
 refused (`busy`) when a job of anybody waits or runs.
