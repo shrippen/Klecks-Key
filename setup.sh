@@ -7,8 +7,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL="${CORRIDORKEY_DIR:-$HOME/.local/share/klecks/corridorkey}"
-STARTER="${KLECKS_KEY_STARTER:-$HOME/.local/bin/klecks-key}"
+INSTALL="$(realpath -m "${CORRIDORKEY_DIR:-$HOME/.local/share/klecks/corridorkey}")"
+STARTER="$(realpath -ms "${KLECKS_KEY_STARTER:-$HOME/.local/bin/klecks-key}")"
 
 SOURCE=https://github.com/nikopueringer/CorridorKey2.0
 COMMIT=485f5e9ab759ead6138cc990776184b59d6ea971
@@ -16,7 +16,11 @@ WEIGHTS=cf44a8db3f024bb49fd59daa408848ccf05f7477  # the commit of the weights on
 PATCH="$HERE/setup/autocast.patch"
 PYTHON_VERSION=3.12  # numpy 1.26, which CorridorKey asks for, knows no newer one
 TORCH_INDEX=https://download.pytorch.org/whl/cu132
-NEEDED_GB=12  # with the downloads on the way
+PACKAGES_GB=7  # room for each part
+MODELS_GB=5
+
+CONSTRAINTS="$HERE/setup/constraints.txt"
+STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
 
 PYTHON="$INSTALL/.venv/bin/python"
 PARTS=(
@@ -32,19 +36,83 @@ fail() {
     exit 1
 }
 
-patched() {
-    git -C "$INSTALL" apply --check --reverse "$PATCH" 2>/dev/null
+# What was changed in the checkout: "nothing", "patch" (ours, and nothing else) or "other".
+changes() {
+    local now
+    now="$(git -C "$INSTALL" diff-index -p HEAD | git patch-id --stable | cut -d' ' -f1)"
+    if [ -z "$now" ]; then
+        echo nothing
+    elif [ "$now" = "$(git patch-id --stable < "$PATCH" | cut -d' ' -f1)" ]; then
+        echo patch
+    else
+        echo other
+    fi
+}
+
+at_commit() {
+    [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ]
+}
+
+# The packages of constraints.txt that are not there in that version, one per line; CUDA builds ("2.15.0+cu132") count.
+packages_missing() {
+    "$PYTHON" -c '
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+def there(name):
+    try:
+        return version(name).split("+")[0]
+    except PackageNotFoundError:
+        return None
+
+wanted = [line.strip() for line in open(sys.argv[1]) if "==" in line]
+missing = [line for line in wanted if there(line.split("==")[0]) != line.split("==")[1]]
+if there("utils3d") is None:
+    missing.append("utils3d")
+for line in missing:
+    print(line)
+' "$CONSTRAINTS" 2>/dev/null || echo "Python in $INSTALL/.venv"
+}
+
+# CorridorKey's own weights carry the commit they were downloaded at; the other models' are fixed by CorridorKey.
+models_missing() {
+    local part note
+    for part in "${PARTS[@]}"; do
+        note="$INSTALL/weights/.cache/huggingface/download/${part#weights/}.metadata"
+        if [ ! -f "$INSTALL/$part" ]; then
+            echo "$part"
+        elif [ "${part%%/*}" = weights ] && [ "$(head -n 1 "$note" 2>/dev/null)" != "$WEIGHTS" ]; then
+            echo "$part at ${WEIGHTS:0:8}"
+        fi
+    done
+}
+
+starter_text() {
+    cat <<END
+#!/bin/sh
+# $STARTER_MARK; written by $HERE/setup.sh
+export CORRIDORKEY_DIR="$INSTALL"
+exec "$PYTHON" "$HERE/klecks_key/serve.py" "\$@"
+END
+}
+
+starter_right() {
+    [ -x "$STARTER" ] && [ "$(cat "$STARTER")" = "$(starter_text)" ]
 }
 
 # What is missing, one line each; nothing when all is in place.
 missing() {
-    [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ] || echo "CorridorKey ${COMMIT:0:8} in $INSTALL"
-    patched || echo "the patch $(basename "$PATCH")"
-    "$PYTHON" -c 'import torch, transformers, timm, utils3d' 2>/dev/null || echo "the Python packages in $INSTALL/.venv"
-    for part in "${PARTS[@]}"; do
-        [ -f "$INSTALL/$part" ] || echo "$part"
-    done
-    [ -x "$STARTER" ] || echo "the starter $STARTER"
+    if at_commit; then
+        case "$(changes)" in
+            nothing) echo "the patch $(basename "$PATCH")" ;;
+            other) echo "an unchanged CorridorKey ($INSTALL was changed)" ;;
+        esac
+    else
+        echo "CorridorKey ${COMMIT:0:8} in $INSTALL"
+    fi
+    packages_missing
+    models_missing
+    starter_right || echo "the starter $STARTER"
 }
 
 room() {
@@ -53,7 +121,7 @@ room() {
         parent="$(dirname "$parent")"
     done
     free="$(df --output=avail -BG "$parent" | tail -1 | tr -dc 0-9)"
-    [ "$free" -ge "$NEEDED_GB" ] || fail "$parent has $free GB free, $NEEDED_GB GB are needed"
+    [ "$free" -ge "$1" ] || fail "$parent has $free GB free, $1 GB are needed"
 }
 
 # The makers' checkout at COMMIT. One that is there at another commit or with other changes is not touched.
@@ -63,10 +131,12 @@ fetch() {
         git clone --no-checkout "$SOURCE" "$INSTALL"
         git -C "$INSTALL" checkout --quiet "$COMMIT"
     fi
-    [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ] ||
-        fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; move it away and run this again"
+    at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; move it away and run this again"
 
-    patched || git -C "$INSTALL" apply "$PATCH" || fail "$INSTALL was changed, the patch does not fit; move it away and run this again"
+    case "$(changes)" in
+        nothing) git -C "$INSTALL" apply "$PATCH" ;;
+        other) fail "$INSTALL was changed; undo that or move it away and run this again" ;;
+    esac
 }
 
 packages() {
@@ -80,36 +150,38 @@ packages() {
         fail "needs uv or python$PYTHON_VERSION"
     fi
 
-    "${pip[@]}" install --index-url "$TORCH_INDEX" "$(grep '^torch==' "$HERE/setup/constraints.txt")" "$(grep '^torchvision==' "$HERE/setup/constraints.txt")"
-    "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$HERE/setup/constraints.txt"
+    "${pip[@]}" install --index-url "$TORCH_INDEX" "$(grep '^torch==' "$CONSTRAINTS")" "$(grep '^torchvision==' "$CONSTRAINTS")"
+    "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
 }
 
 starter() {
     mkdir -p "$(dirname "$STARTER")"
-    cat > "$STARTER" <<END
-#!/bin/sh
-# Starts the klecks-key service; written by $HERE/setup.sh
-export CORRIDORKEY_DIR="$INSTALL"
-exec "$PYTHON" "$HERE/klecks_key/serve.py" "\$@"
-END
+    starter_text > "$STARTER"
     chmod +x "$STARTER"
 }
 
-if [ "${1:-}" = --check ]; then
+check() {
+    local left
     left="$(missing)"
     [ -z "$left" ] || fail "missing: ${left//$'\n'/, }"
     echo "klecks-key: everything is in place"
+}
+
+command -v git >/dev/null || fail "needs git"
+if [ "${1:-}" = --check ]; then
+    check
     exit 0
 fi
 [ $# -eq 0 ] || fail "unknown argument: $1"
-
-command -v git >/dev/null || fail "needs git"
-left="$(missing)"
-if [ -n "$left" ]; then
-    [ -f "$INSTALL/${PARTS[0]}" ] || room
-    fetch
-    "$PYTHON" -c 'import torch, transformers, timm, utils3d' 2>/dev/null || packages
-    "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+if [ -e "$STARTER" ] && ! grep -q "$STARTER_MARK" "$STARTER"; then
+    fail "$STARTER is not from klecks-key; move it away, or name another place in KLECKS_KEY_STARTER"
 fi
+
+no_packages="$(packages_missing)"
+no_models="$(models_missing)"
+room $(( (${#no_packages} > 0) * PACKAGES_GB + (${#no_models} > 0) * MODELS_GB ))
+fetch
+[ -z "$no_packages" ] || packages
+[ -z "$no_models" ] || "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
 starter
-exec "$0" --check
+check

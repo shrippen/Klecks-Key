@@ -9,7 +9,7 @@ everything the user sees are the business of the program that asks.
 
 ## Needs
 
-- Linux, an NVIDIA card. At 1080p a window of 24 frames takes about 9 GB, 48 frames about 15 GB.
+- Linux, an NVIDIA card. At 1080p a window of 24 frames needs about 11.5 GB free, 48 frames about 18 GB, 16 frames go into 10 GB.
 - `git`, and `uv` or Python 3.12.
 - 12 GB of room.
 
