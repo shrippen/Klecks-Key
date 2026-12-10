@@ -64,8 +64,9 @@ Each block uses only what its arrow points to.
   with `put`. What a client may ask beyond one plain run of the loop is `keeper.py`'s.
 - CorridorKey's code is used as installed, never copied here, and changed only by `setup/autocast.patch`. Its
   private functions are borrowed in `render.py` only.
-- One job has the model at a time, in the order asked. Every wait ends when the client hangs up or cancels, or
-  another program asks for the card.
+- One job has the model at a time, in the order asked. Every wait ends when the client hangs up, or another
+  program asks for the card; also when the client cancels, but a `cancel` is read in its turn, behind the plates sent
+  before it.
 - The modules run as scripts in CorridorKey's Python and import each other by bare name (`import plan`).
 
 ## Where state lives
