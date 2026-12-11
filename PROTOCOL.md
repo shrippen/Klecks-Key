@@ -50,11 +50,11 @@ Every question has an `id` of the client's choice, which its answers repeat. One
 
 | Field | Default | |
 |---|---|---|
-| `height`, `width` | | of the plate |
+| `height`, `width` | | of the plate, 1 or more |
 | `hint` | false | a hint follows the plate |
 | `hint_strength` | 0.95 | 0 to 1 |
-| `scale` | 1.0 | the model's resolution, as a share of the plate's |
-| `memory_share` | 1.0 | at most this share of the card |
+| `scale` | 1.0 | the model's resolution, as a share of the plate's: above 0, at most 1 |
+| `memory_share` | 1.0 | at most this share of the card: above 0, at most 1 |
 | `low_memory` | false | never the whole model on the card; slower |
 
 Answer: `done` with `scale`, `hint`, `hint_strength` as used, and the key. A newer `frame` of the same connection takes the
@@ -65,9 +65,9 @@ nobody. While a clip waits or runs, a `frame` is refused (`busy`).
 
 | Field | Default | |
 |---|---|---|
-| `frames` | | how many follow |
-| `window` | | frames the model sees together, at most |
-| `carry_strength` | 0.95 | how much the matte of one window guides the next; 0: each window by its own hints |
+| `frames` | | how many follow, 1 or more |
+| `window` | | frames the model sees together, at most; 1 or more |
+| `carry_strength` | 0.95 | 0 to 1: how much the matte of one window guides the next; 0: each window by its own hints |
 
 Then one message per frame, in order: `{"plate": n, "hint": bool}` with the pixels. Answers: `started` with the `window`
 that fits the card, before any key; `frame` with `frame: n` and the key, in order; `done`. Keys come while plates still go:
@@ -107,7 +107,7 @@ error's trace, or what the download of the models said.
 | `dropped` | a newer frame took its place |
 | `cancelled` | by the client |
 | `memory` | does not fit the card |
-| `bad` | the question is wrong |
+| `bad` | the question is wrong: a field missing or out of its range, pixels of another size |
 | `failed` | anything else |
 
 ## The card for oneself

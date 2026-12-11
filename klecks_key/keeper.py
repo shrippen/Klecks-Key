@@ -24,25 +24,27 @@ import plan
 import render
 from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
 from journal import log
+from link import RGB, Job
 from service import TEXT_LIMIT, Clip
 
 INSTALL_ENV = "CORRIDORKEY_DIR"
 PLATE = np.float16
-RGB = 3
 SETUP = Path(__file__).resolve().parents[1] / "setup.sh"
 STILL_S = 10.0  # how often a client hears that the models still come
-ROUNDING = 1e-6  # 1080 x 2/3 is 720, not 721
+ROUNDING = 1e-6  # 720 x 0.55 is 396, not 397
 
 
 class ServedLoop(render.Loop):
     """The loop with what a client may ask beyond one plain run: a hint on any frame, both strengths, and an end."""
 
-    def __init__(self, job: dict, model, frames, results, clip: Clip | None, resident: bool):
-        super().__init__(job, model, frames, results)
+    def __init__(self, job: Job, window: int, model, frames, results, clip: Clip | None, resident: bool):
+        height, width = _inner(job)
+        run = {"frames": job.frames, "height": height, "width": width, "window": window, "stride": plan.stride_of(window)}
+        super().__init__(run, model, frames, results)
         self._clip = clip
         self._resident = resident
-        self._strength = float(job.get("hint_strength", render.HINT_QUALITY))
-        self._carry_strength = float(job.get("carry_strength", render.HINT_QUALITY))
+        self._strength = job.hint_strength
+        self._carry_strength = job.carry_strength
         self.given: dict[int, torch.Tensor] = {}  # frame -> hint, padded like the views, in RAM
 
     def use(self, group: str) -> None:
@@ -78,22 +80,18 @@ class ServedLoop(render.Loop):
 class Plates:
     """The loop's queue of frames: shrinks what the client sends and keeps its hints where the loop finds them."""
 
-    def __init__(self, frames: Iterator[tuple[dict, bytearray]], job: dict, size: tuple[int, int]):
+    def __init__(self, frames: Iterator[tuple[dict, bytearray]], job: Job):
         self._frames = frames
-        self._full = (job["height"], job["width"])
-        self._size = size
+        self._full = (job.height, job.width)
+        self._size = _inner(job)
         self._next = 0
         self.loop: ServedLoop | None = None
 
     def get(self) -> np.ndarray:
-        head, pixels = next(self._frames)
+        _, pixels = next(self._frames)
         height, width = self._full
         plate_size = height * width * RGB
-        wanted = plate_size + (height * width if head.get("hint") else 0)
         values = np.frombuffer(pixels, PLATE)
-        if values.size != wanted:
-            raise ValueError(f"{values.size} values instead of {wanted}")
-
         hint = values[plate_size:]
         if hint.size and hint.max() >= render.EMPTY_MATTE:  # one that shows nobody is none, as in `render.carry_on`
             hint = _resized(hint.reshape(height, width, 1), self._size, "area").clip(0.0, 1.0)
@@ -126,12 +124,9 @@ def _resized(image: np.ndarray, size: tuple[int, int], mode: str) -> np.ndarray:
     return F.interpolate(flat, size=size, mode=mode, **edges)[0].permute(1, 2, 0).numpy()
 
 
-def _inner(job: dict) -> tuple[int, int]:
+def _inner(job: Job) -> tuple[int, int]:
     """Height and width the model works at: the plate's times `scale`, rounded up."""
-    scale = float(job.get("scale", 1.0))
-    if not 0.0 < scale <= 1.0:
-        raise ValueError("scale is above 0 and at most 1")
-    return tuple(math.ceil(job[side] * scale - ROUNDING) for side in ("height", "width"))
+    return tuple(math.ceil(side * job.scale - ROUNDING) for side in (job.height, job.width))
 
 
 def fetch_models(still: Callable[[], None]) -> None:
@@ -178,30 +173,30 @@ class Keeper:
             raise link.Refused(link.MEMORY, "the card has no room for the model")
         self.park()
 
-    def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
+    def frame(self, job: Job, pixels: bytearray) -> bytes:
         answer: list = []
-        resident = not job.get("low_memory") and plan.frame_need_gb(*_inner(job)) <= self._budget_gb(job)
+        resident = not job.low_memory and plan.frame_need_gb(*_inner(job)) <= self._budget_gb(job)
         for whole in (True, False) if resident else (False,):
             try:
-                self._run(job | {"frames": 1, "window": 1}, iter([(job, pixels)]), lambda _, key: answer.append(key), None, whole)
+                self._run(job, 1, iter([({}, pixels)]), lambda _, key: answer.append(key), None, whole)
                 break
             except torch.cuda.OutOfMemoryError as error:
                 self.park()
                 if not whole:
                     raise link.Refused(link.MEMORY, "the card has no room for this frame") from error
-        return link.used(job), answer[0]
+        return answer[0]
 
-    def clip(self, job: dict, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
-        window = max(plan.MIN_WINDOW, min(job["window"], self._largest(job)))  # it tries even when the estimate says no
+    def clip(self, job: Job, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
+        window = max(plan.MIN_WINDOW, min(job.window, self._largest(job)))  # it tries even when the estimate says no
         clip.started(window)
         try:
-            self._run(job | {"window": window}, frames, clip.give, clip, False)
+            self._run(job, window, frames, clip.give, clip, False)
         except torch.cuda.OutOfMemoryError as error:
             self.park()
             raise link.Refused(link.MEMORY, "the card has no room for this clip") from error
 
-    def estimate(self, job: dict) -> dict:
-        need = plan.need_gb(*_inner(job), job["frames"], job["window"])
+    def estimate(self, job: Job) -> dict:
+        need = plan.need_gb(*_inner(job), job.frames, job.window)
         return {"need_gb": need, "free_gb": self._budget_gb(job), "window": self._largest(job)}
 
     def park(self) -> None:
@@ -217,11 +212,9 @@ class Keeper:
         gc.collect()
         torch.cuda.empty_cache()
 
-    def _run(self, job: dict, frames, give, clip: Clip | None, resident: bool) -> None:
-        height, width = size = _inner(job)
-        plates = Plates(frames, job, size)
-        inner = job | {"height": height, "width": width, "stride": plan.stride_of(job["window"])}
-        loop = ServedLoop(inner, self._model, plates, Keys((job["height"], job["width"]), give), clip, resident)
+    def _run(self, job: Job, window: int, frames, give, clip: Clip | None, resident: bool) -> None:
+        plates = Plates(frames, job)
+        loop = ServedLoop(job, window, self._model, plates, Keys((job.height, job.width), give), clip, resident)
         plates.loop = loop
         try:
             with torch.no_grad():
@@ -229,12 +222,11 @@ class Keeper:
         finally:
             plates.loop = None  # they hold each other: a job that failed would stay on the card
 
-    def _budget_gb(self, job: dict) -> float:
+    def _budget_gb(self, job: Job) -> float:
         """What this process may use: free now or its own already, at most the client's share of the card."""
         free, total = torch.cuda.mem_get_info()
         own = torch.cuda.memory_reserved()
-        share = float(job.get("memory_share") or 1.0)
-        return min(free + own, share * total) / plan.GIB
+        return min(free + own, job.memory_share * total) / plan.GIB
 
-    def _largest(self, job: dict) -> int:
-        return plan.largest_window(self._budget_gb(job), *_inner(job), job["frames"])
+    def _largest(self, job: Job) -> int:
+        return plan.largest_window(self._budget_gb(job), *_inner(job), job.frames)

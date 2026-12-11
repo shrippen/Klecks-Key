@@ -60,7 +60,7 @@ def socket_of(tmp_path) -> Path:
 
 
 class FakeKeyer:
-    """Answers a frame with its own pixels; `gate` closed holds the work."""
+    """Answers a frame with its own pixels, and notes their first byte; `gate` closed holds the work."""
 
     def __init__(self):
         self.gate = threading.Event()
@@ -80,18 +80,18 @@ class FakeKeyer:
 
     def frame(self, job, pixels):
         self._wait(lambda: None)
-        self.log.append(f"frame {job['id']}")
-        return {"scale": job.get("scale")}, bytes(pixels)
+        self.log.append(f"frame {pixels[0]}")
+        return bytes(pixels)
 
     def clip(self, job, frames, clip):
         self.loaded = True
-        clip.started(job["window"])
+        clip.started(job.window)
         for head, pixels in frames:
             self._wait(clip.check)
             clip.give(head["plate"], pixels)
 
     def estimate(self, job):
-        return {"need_gb": 1.0, "free_gb": 2.0, "window": job["window"]}
+        return {"need_gb": 1.0, "free_gb": 2.0, "window": job.window}
 
     def park(self):
         self.log.append("park")
