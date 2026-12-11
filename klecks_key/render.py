@@ -32,6 +32,7 @@ NO_HINT = -1.0
 EMPTY_MATTE = 0.05  # a matte that stays below this shows nobody
 EPS = 1e-6
 OUTPUTS = {"alpha", "fg"}  # what CorridorKey renders here: no despill, cutout or checkerboard
+RGB_ORDER = [2, 1, 0]  # CorridorKey renders BGR; a copy, as a reversed view is resized with other rounding
 GROUPS = ("foundations", "stage1", "stage2")
 
 
@@ -233,4 +234,4 @@ class Loop:
                 logits = self.model.stage2(view[None, None], baton_t)
                 logits = logits[0] if isinstance(logits, tuple) else logits
             rendered = _render_predictions_exr_torch(self.meta, OUTPUTS, None, logits[0])
-            self.results.put((t, rendered["fg"][0][..., ::-1], rendered["alpha"][0]))  # CorridorKey's colour is BGR
+            self.results.put((t, rendered["fg"][0][..., RGB_ORDER], rendered["alpha"][0]))

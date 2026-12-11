@@ -23,7 +23,7 @@ import link
 from journal import log
 from link import Job, Link, Refused
 
-READ_AHEAD = 8  # frames of a clip waiting here; the loop has its own queue
+READ_AHEAD = 8  # frames of a clip waiting here
 PARK_AFTER_S = 300.0  # without a job: the card's memory goes back, the model waits in RAM
 END_AFTER_S = 1800.0  # without a job: the service ends
 QUIET_S = 5.0  # after a release nobody gets the card: the one who asked takes the lock

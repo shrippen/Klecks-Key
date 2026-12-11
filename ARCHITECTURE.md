@@ -76,7 +76,7 @@ Each block uses only what its arrow points to.
 
 | It lives as long as | What | Where |
 |---|---|---|
-| one job | The frames' views and features, the mattes carried between windows, the client's hints, keys half put together, frames waiting, why it ended. | `render.Loop`, in `keeper.py` its loop and queues, `service.Task` |
+| one job | The frames' views and features, the mattes carried between windows, the client's hints, frames waiting, why it ended. | `render.Loop`, in `keeper.py` its loop and queues, `service.Task` |
 | one connection | The socket; the clip its plates belong to. | `link.Link`, `service.py` |
 | the service | The model and where it is (card, RAM, gone); the queue, the running job, the last use, the quiet time after a `release`; the lock of the card. | `keeper.Keeper`, `service.Service`, `service.CardLock` |
 | on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, about 3 MB at most): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `setup.sh`, `journal.py` |
