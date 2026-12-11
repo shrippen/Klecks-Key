@@ -1,10 +1,7 @@
 """The render loop around the CorridorKey 2.0 model. Derived from CorridorKey 2.0 (`runtime.py`), see NOTICE.md.
 
-Runs inside CorridorKey's own Python: `python render.py`, with the installation's folder in the environment
-(`CORRIDORKEY_DIR`) and on PYTHONPATH. Imports only the standard library, numpy, torch, the installed `corridorkey`
-package and its two neighbours here (`plan`, `protocol`).
-
-The job and the frames come on stdin, the results leave on the extra file descriptor, see `protocol.py`.
+Runs inside CorridorKey's own Python. Imports only the standard library, numpy, torch, the installed `corridorkey`
+package and its neighbour `plan`.
 
 Same numbers as `infer.py --low_vram` (the model, dtypes and order of the maths are CorridorKey's), but:
   - each frame goes to the card once; the display (sRGB) and model (asinh) views are made there and kept for all passes;
@@ -15,13 +12,7 @@ Same numbers as `infer.py --low_vram` (the model, dtypes and order of the maths 
                 └─► model view ─► stage 1 per Hann window ─► batons (RAM) ─► stage 2 ─► results out
 """
 
-import json
 import os
-import queue
-import sys
-import threading
-import traceback
-from pathlib import Path
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -31,67 +22,18 @@ import torch
 import torch.nn.functional as F
 
 import plan
-import protocol
 from corridorkey import color_utils as cu
-from corridorkey.runtime import (
-    InferenceConfig,
-    RuntimePaths,
-    _build_foundation_inputs,
-    _render_predictions_exr_torch,
-    configure_low_vram_inference,
-    load_model,
-)
-from corridorkey.video_io import load_initial_hint_frame, make_checker, taper_weights, window_starts
+from corridorkey.runtime import _build_foundation_inputs, _render_predictions_exr_torch
+from corridorkey.video_io import taper_weights, window_starts
 
 DEVICE = "cuda"
-INSTALL_ENV = "CORRIDORKEY_DIR"
 HINT_QUALITY = 0.95  # CorridorKey's defaults for the first-frame hint and for the hint carried between windows
 NO_HINT = -1.0
 EMPTY_MATTE = 0.05  # a matte that stays below this shows nobody
 EPS = 1e-6
-READ_AHEAD = 48  # frames waiting in RAM at most
-RESULTS_WAITING = 8
-EXIT_OOM = 3
-EXIT_ERROR = 1
-RGB_ORDER = {1: [0], 3: [2, 1, 0], 4: [2, 1, 0, 3]}  # CorridorKey renders BGR(A); the files here are RGB(A)
+OUTPUTS = {"alpha", "fg"}  # what CorridorKey renders here: no despill, cutout or checkerboard
+RGB_ORDER = [2, 1, 0]  # CorridorKey renders BGR; a copy, as a reversed view is resized with other rounding
 GROUPS = ("foundations", "stage1", "stage2")
-
-
-def say(**fields) -> None:
-    """A progress line for the driver."""
-    print(json.dumps(fields), flush=True)
-
-
-def read_frames(stream, count: int, shape: tuple[int, int, int], out: queue.Queue) -> None:
-    """Thread: the `count` frames from `stream` into `out`, or the error that stopped it."""
-    try:
-        for _ in range(count):
-            frame = np.empty(shape, np.float16)
-            view = memoryview(frame).cast("B")
-            got = 0
-            while got < len(view):
-                step = stream.readinto(view[got:])
-                if not step:
-                    raise EOFError("the frames ended early")
-                got += step
-            out.put(frame)
-    except BaseException as error:
-        out.put(error)
-
-
-def send_results(fd: int, results: queue.Queue, failed: list) -> None:
-    """Thread: (frame, output, array) from `results` to the result descriptor, until None."""
-    try:
-        with os.fdopen(fd, "wb") as sink:
-            while (item := results.get()) is not None:
-                frame, output, pixels = item
-                height, width, channels = pixels.shape
-                sink.write(protocol.HEADER.pack(frame, output.value, height, width, channels))
-                sink.write(memoryview(np.ascontiguousarray(pixels)).cast("B"))
-    except BaseException as error:
-        failed.append(error)
-        while results.get() is not None:  # let the loop go on to its end, not block on a full queue
-            pass
 
 
 def views(frame: torch.Tensor, pad: tuple[int, int, int, int]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -119,10 +61,13 @@ def carry_on(carry: dict[int, torch.Tensor], first: int, aux: torch.Tensor) -> N
 
 
 class Loop:
-    """One job: the model, the frames coming in, the results going out."""
+    """One job: the model, the frames coming in, the results going out.
 
-    def __init__(self, job: dict, model, frames: queue.Queue, results: queue.Queue):
-        self.job = job
+    `frames.get()` gives the next plate (H x W x 3, float16 RGB), `results.put((frame, foreground, alpha))` takes a
+    finished one: float32 RGB and one channel, linear.
+    """
+
+    def __init__(self, job: dict, model, frames, results):
         self.model = model
         self.frames = frames
         self.results = results
@@ -131,12 +76,10 @@ class Loop:
         self.shape = plan.padded(height, width)
         self.pad = plan.pads(height, width)
         self.window, self.stride = job["window"], job["stride"]
-        self.outputs = {protocol.Output[name.upper()] for name in job["outputs"]}
         self.meta = {
             "native_hw": (height, width), "output_hw": (height, width), "model_native_hw": (height, width),
-            "shape_hw": self.shape, "pad": self.pad, "despill_strength": job["despill"], "cutout_linear": False,
+            "shape_hw": self.shape, "pad": self.pad,
         }  # fmt: skip
-        self.checker = torch.from_numpy(make_checker(height, width))
         self.groups = {name: getattr(model, name) for name in GROUPS}
         self.rvm = model.foundations.rvm
         self.rvm_state = None
@@ -148,7 +91,6 @@ class Loop:
         self.live_acc: dict[int, np.ndarray] = {}
         self.live_w: dict[int, float] = {}
         self.carry: dict[int, torch.Tensor] = {}
-        self.done = 0
 
     def use(self, group: str) -> None:
         """Puts `group` on the card and the others off it."""
@@ -159,8 +101,6 @@ class Loop:
         self.groups[group].cuda()
 
     def run(self) -> None:
-        if self.job.get("hint"):
-            carry_on(self.carry, 0, load_initial_hint_frame(self.job["hint"], self.meta).to(DEVICE)[None])
         cycle = plan.cycle_frames(self.window, self.stride)
         cycles = plan.make_cycles(self.total, self.window, self.stride, cycle)
         starts = window_starts(self.total, self.window, self.stride)
@@ -179,10 +119,8 @@ class Loop:
     def take(self, first: int, end: int) -> None:
         """Each frame to the card once, its two views made there."""
         for frame in range(first, end):
-            item = self.frames.get()
-            if isinstance(item, BaseException):
-                raise item
-            self.display[frame], self.model_view[frame] = views(torch.from_numpy(item).to(DEVICE), self.pad)
+            plate = torch.from_numpy(self.frames.get()).to(DEVICE)
+            self.display[frame], self.model_view[frame] = views(plate, self.pad)
 
     def features(self, first: int, end: int) -> None:
         """RVM (recurrent, from frame 0), C-RADIO and MoGe features of the frames, kept in RAM; then the display views go."""
@@ -231,7 +169,7 @@ class Loop:
                     self.cradio[t0 + j] = cradio_cpu[j]
 
     def hints(self, window: plan.Window) -> tuple[torch.Tensor, torch.Tensor]:
-        """The hint pictures and their quality for the window, from `carry`: the job's hint for frame 0, then earlier windows' alpha."""
+        """The hint pictures and their quality for the window, from `carry`: earlier windows' alpha."""
         height, width = self.shape
         count = window.end - window.first
         hint = torch.zeros(1, count, 1, height, width, dtype=torch.bfloat16, device=DEVICE)
@@ -295,54 +233,5 @@ class Loop:
             with torch.inference_mode(), torch.autocast(DEVICE, dtype=torch.bfloat16):
                 logits = self.model.stage2(view[None, None], baton_t)
                 logits = logits[0] if isinstance(logits, tuple) else logits
-            rendered = _render_predictions_exr_torch(self.meta, {o.name.lower() for o in self.outputs}, self.checker, logits[0])
-            for name, pixels in rendered.items():
-                picture = pixels[0][..., RGB_ORDER[pixels.shape[-1]]]
-                self.results.put((t, protocol.Output[name.upper()], picture))
-            self.done += 1
-            self.report()
-
-    def report(self) -> None:
-        """A frame is done: the pipe entry's progress line."""
-        say(**{protocol.KEY_PHASE: protocol.PHASE_FRAMES, protocol.KEY_DONE: self.done, protocol.KEY_TOTAL: self.total})
-
-
-def main() -> int:
-    job = json.loads(sys.stdin.buffer.readline())
-    shape = (job["height"], job["width"], protocol.RGB)
-    frames: queue.Queue = queue.Queue(READ_AHEAD)
-    threading.Thread(target=read_frames, args=(sys.stdin.buffer, job["frames"], shape, frames), daemon=True).start()
-    results: queue.Queue = queue.Queue(RESULTS_WAITING)
-    failed: list = []
-    sender = threading.Thread(target=send_results, args=(job["result_fd"], results, failed), daemon=True)
-    sender.start()
-
-    try:
-        say(**{protocol.KEY_PHASE: protocol.PHASE_LOAD})
-        paths = RuntimePaths.from_package(Path(os.environ[INSTALL_ENV]), None)
-        model = load_model(paths, device=DEVICE)
-        configure_low_vram_inference(model, InferenceConfig())
-        for module in (model.foundations, model.stage1, model.stage2):
-            module.cpu()
-        say(**{protocol.KEY_PHASE: protocol.PHASE_FRAMES, protocol.KEY_DONE: 0, protocol.KEY_TOTAL: job["frames"]})
-        with torch.no_grad():
-            Loop(job, model, frames, results).run()
-    except torch.cuda.OutOfMemoryError:
-        say(**{protocol.KEY_ERROR: protocol.ERROR_OOM})
-        traceback.print_exc()
-        return EXIT_OOM
-    except BaseException:
-        traceback.print_exc()
-        return EXIT_ERROR
-    finally:
-        results.put(None)
-        sender.join()
-
-    if failed:
-        print(f"results could not be sent: {failed[0]}", file=sys.stderr)
-        return EXIT_ERROR
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+            rendered = _render_predictions_exr_torch(self.meta, OUTPUTS, None, logits[0])
+            self.results.put((t, rendered["fg"][0][..., RGB_ORDER], rendered["alpha"][0]))
