@@ -35,13 +35,13 @@ Each block uses only what its arrow points to.
  clients: Klecks' driver, the OFX plugin, example.py      other repositories, other processes
         │  PROTOCOL.md on the socket; card.lock to have the card alone
         ▼
- serve.py       the process, the socket
+ serve.py       the process, the socket ──► link.py, plan.py    their versions, for the hello
         │
         ▼
  service.py     whose turn ──► link.py    the bytes on the socket
         │  Keyer, Clip (the interface, defined in service.py)
         ▼
- keeper.py      the model, kept loaded        (fake.py stands in its place)
+ keeper.py      the model, kept loaded ──► plan.py    what fits the card        (fake.py stands in its place)
         │
         ▼
  render.py      the loop over one job ──► plan.py    order and memory
@@ -110,5 +110,4 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 
 ## Known deviations
 
-- Three uses are missing in the drawing above: `keeper.py` and `serve.py` import `plan.py`, `serve.py` imports
-  `link.py`. (`AUDIT.md`, finding 9.)
+None.
