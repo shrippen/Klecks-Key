@@ -27,7 +27,7 @@ READ_AHEAD = 8  # frames of a clip waiting here; the loop has its own queue
 PARK_AFTER_S = 300.0  # without a job: the card's memory goes back, the model waits in RAM
 END_AFTER_S = 1800.0  # without a job: the service ends
 QUIET_S = 5.0  # after a release nobody gets the card: the one who asked takes the lock
-LOOK_S = 0.2  # how often a blocked thread looks whether its job was cancelled
+LOOK_S = 0.2  # how often a blocked thread looks whether its job was stopped
 
 
 class CardLock:
@@ -62,6 +62,7 @@ SAID_LIMIT = 1_000_000  # no number of a job is above it
 REASON_LIMIT = 200  # characters
 HELD_TEXT = "the card is kept for another program"
 HUNG_UP = "its client hung up"
+OVER = "over"  # it was answered
 
 
 class Cancelled(Exception):
@@ -100,23 +101,28 @@ class Task:
     head: dict
     pixels: bytearray
     job: Job | None = None  # once `head` was read; only of what the model is asked
-    cancelled: threading.Event = field(default_factory=threading.Event)
-    stopped: str = link.CANCELLED  # the reason its client is told once `cancelled` is set
+    ended: str | None = None  # why nothing more is done with it: the reason of a refusal, HUNG_UP or OVER; see `stop`
     asked: float = field(default_factory=time.monotonic)
-    hung_up: bool = False  # an answer did not reach its client
     frames: queue.Queue = field(default_factory=lambda: queue.Queue(READ_AHEAD))
+    _ending: threading.Lock = field(default_factory=threading.Lock)
 
     @property
     def is_clip(self) -> bool:
         return self.head["ask"] == link.ASK_CLIP
 
-    def answer(self, status: str, pixels: bytes | memoryview = b"", **more) -> None:
-        """A client that is gone has cancelled."""
+    def stop(self, why: str) -> None:
+        """The only way a job ends, from any thread; the first reason counts."""
+        with self._ending:
+            self.ended = self.ended or why
+
+    def answer(self, status: str, pixels: bytes | memoryview = b"", **more) -> bool:
+        """Whether it reached the client; one that is gone ends the job."""
         try:
             self.link.send({"id": self.head.get("id"), "status": status, **more}, pixels)
         except OSError:
-            self.hung_up = True
-            self.cancelled.set()
+            self.stop(HUNG_UP)
+            return False
+        return True
 
     def loading(self) -> None:
         self.check()
@@ -134,6 +140,12 @@ class Task:
         self.note(f"{reason} ({text.rpartition('\n')[2][:REASON_LIMIT]})")
         self.answer(link.REFUSED, reason=reason, text=text)
 
+    def tell_end(self) -> None:
+        """The log, and the client if there is one, hear why a job was stopped."""
+        if self.ended == HUNG_UP:
+            return self.note(HUNG_UP)
+        self.refuse(self.ended, "stopped")
+
     def read(self) -> None:
         """Raises Refused for a wrong question."""
         self.job = Job.read(self.head)
@@ -141,12 +153,12 @@ class Task:
             self.job.check(self.pixels, self.job.hint)
 
     def check(self) -> None:
-        if self.cancelled.is_set():
+        if self.ended:
             raise Cancelled
 
-    def end(self) -> None:
+    def end(self, why: str) -> None:
         """Nothing more is done with it; plates that still come are read and forgotten."""
-        self.cancelled.set()
+        self.stop(why)
         try:
             while True:
                 self.frames.get_nowait()
@@ -155,15 +167,15 @@ class Task:
 
     def feed(self, message: tuple[dict, bytearray]) -> None:
         """Connection thread: a frame of the clip; waits while the loop has enough, gives up with the job or the client."""
-        while not self.cancelled.is_set():
+        while not self.ended:
             try:
                 self.frames.put(message, timeout=LOOK_S)
                 break
             except queue.Full:
                 if self.link.gone():
                     raise link.Broken("hung up with plates unread") from None
-        if self.cancelled.is_set():
-            self.end()  # it may have ended while this plate waited
+        if self.ended:
+            self.end(self.ended)  # it may have ended while this plate waited
 
     def plates(self) -> Iterator[tuple[dict, bytearray]]:
         for _ in range(self.job.frames):
@@ -283,11 +295,11 @@ class Service:
             refusal = wrong or self._against(task)
             if refusal is None:
                 if not task.is_clip:
-                    dropped = self._take_out(lambda t: t.link is task.link and not t.is_clip)
+                    dropped = self._take_out(lambda t: t.link is task.link and not t.is_clip, link.DROPPED)
                 self._waiting.append(task)
                 self._turn.notify_all()
         if refusal is not None:
-            task.cancelled.set()
+            task.stop(refusal[0])
             task.refuse(*refusal)
         for old in dropped:
             old.refuse(link.DROPPED, "a newer frame was asked for")
@@ -300,12 +312,12 @@ class Service:
             return link.BUSY, "a clip is being keyed"
         return None
 
-    def _take_out(self, which: Callable[[Task], bool]) -> list[Task]:
-        """Removes waiting jobs, cancelled. Call with `_turn`, refuse them after it."""
+    def _take_out(self, which: Callable[[Task], bool], why: str) -> list[Task]:
+        """Removes waiting jobs, ended. Call with `_turn`, refuse them after it."""
         found = [task for task in self._waiting if which(task)]
         for task in found:
             self._waiting.remove(task)
-            task.end()
+            task.end(why)
         return found
 
     def _kept(self) -> bool:
@@ -323,10 +335,9 @@ class Service:
         """Refuses what waits, stops what runs if asked to; the rest in a thread, as this one has plates to read."""
         with self._turn:
             self._releasing.append(task)
-            refused = self._take_out(lambda _: True)
-            if self._running is not None and task.head.get("stop") and not self._running.cancelled.is_set():
-                self._running.stopped = link.HELD
-                self._running.cancelled.set()
+            refused = self._take_out(lambda _: True, link.HELD)
+            if self._running is not None and task.head.get("stop"):
+                self._running.stop(link.HELD)
         for other in refused:  # each on its own: a client that does not read must not hold up the release
             threading.Thread(target=other.refuse, args=(link.HELD, HELD_TEXT), daemon=True).start()
         threading.Thread(target=self._empty, args=(task,), daemon=True).start()
@@ -334,15 +345,15 @@ class Service:
     def _empty(self, task: Task) -> None:
         """Waits for what runs, empties the card, then answers; gives up when the one who asked does."""
         with self._turn:
-            self._turn.wait_for(lambda: self._running is None or task.cancelled.is_set())
+            self._turn.wait_for(lambda: self._running is None or task.ended)
             self._releasing.remove(task)
-            if not task.cancelled.is_set():
+            if not task.ended:
                 self._keyer.drop()
                 self._card.free()
                 self._quiet_until = time.monotonic() + self._quiet
                 log.info("the card was released for another program")
-        if task.cancelled.is_set():
-            return task.refuse(link.CANCELLED, "stopped")
+        if task.ended:
+            return task.tell_end()
         task.answer(link.DONE)
 
     def _cancel(self, task: Task) -> None:
@@ -351,16 +362,16 @@ class Service:
             return other.link is task.link and other.head.get("id") == task.head.get("id")
 
         with self._turn:
-            refused = self._take_out(meant)
-            self._stop(meant)
-        for other in refused:
-            other.refuse(link.CANCELLED, "stopped")
+            stopped = self._take_out(meant, link.CANCELLED)
+            self._stop(meant, link.CANCELLED)
+        for other in stopped:
+            other.tell_end()
 
-    def _stop(self, which: Callable[[Task], bool]) -> None:
-        """Cancels the running job and waiting releases. Call with `_turn`."""
+    def _stop(self, which: Callable[[Task], bool], why: str) -> None:
+        """Stops the running job and waiting releases. Call with `_turn`."""
         for task in (self._running, *self._releasing):
             if task is not None and which(task):
-                task.cancelled.set()
+                task.stop(why)
         self._turn.notify_all()
 
     def _end(self, task: Task) -> None:
@@ -398,8 +409,8 @@ class Service:
 
     def _leave(self, client: Link) -> None:
         with self._turn:
-            left = self._take_out(lambda task: task.link is client)
-            self._stop(lambda task: task.link is client)
+            left = self._take_out(lambda task: task.link is client, HUNG_UP)
+            self._stop(lambda task: task.link is client, HUNG_UP)
         for task in left:
             task.note(f"{HUNG_UP} before its turn")
 
@@ -438,18 +449,15 @@ class Service:
                 log.info("the model was loaded")
             if task.is_clip:
                 self._keyer.clip(task.job, task.plates(), Clip(task))
-                task.answer(link.DONE)
+                reached = task.answer(link.DONE)
             else:
                 key = self._keyer.frame(task.job, task.pixels)
                 task.check()
-                task.answer(link.DONE, key, **task.job.used())
-            task.note(HUNG_UP if task.hung_up else "done")
+                reached = task.answer(link.DONE, key, **task.job.used())
+            task.note("done" if reached else HUNG_UP)
         except Cancelled:
-            if task.hung_up:
-                task.note(HUNG_UP)
-            else:
-                task.refuse(task.stopped, "stopped")
+            task.tell_end()
         except Exception as error:
             task.refuse(*_why(error))
         finally:
-            task.end()
+            task.end(OVER)

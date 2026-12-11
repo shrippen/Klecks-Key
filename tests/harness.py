@@ -124,8 +124,8 @@ class Running:
     def wait_idle(self) -> None:
         until(lambda: self.service._running is None)
 
-    def wait_cancelled(self) -> None:
-        until(lambda: self.service._running.cancelled.is_set())
+    def wait_stopped(self) -> None:
+        until(lambda: self.service._running.ended)
 
     def wait_releasing(self, releasing: bool = True) -> None:
         until(lambda: bool(self.service._releasing) == releasing)
