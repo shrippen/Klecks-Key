@@ -228,7 +228,7 @@ def test_long_load_keeps_telling_and_can_be_stopped(running):
     ticks.release()
     assert [head(client)["status"] for _ in range(2)] == ["loading", "loading"]
     client.send({"ask": "cancel", "id": 1})
-    running.wait_cancelled()
+    running.wait_stopped()
     ticks.release()
     assert head(client)["reason"] == "cancelled"
 
@@ -356,7 +356,7 @@ def test_own_cancel_stays_the_reason(running):
     ask_frame(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     client.send({"ask": "cancel", "id": 1})
-    running.wait_cancelled()
+    running.wait_stopped()
     klecks.send({"ask": "release", "id": 2, "stop": True})
     running.wait_releasing()
     running.keyer.gate.set()
@@ -370,7 +370,7 @@ def test_cancelled_frame_gives_no_key(running):
     ask_frame(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     client.send({"ask": "cancel", "id": 1})
-    running.wait_cancelled()
+    running.wait_stopped()
     running.keyer.gate.set()
     assert head(client)["reason"] == "cancelled"
 
@@ -408,8 +408,16 @@ def test_two_threads_may_end_a_job():
     """The worker and the connection's thread empty the same queue; the last plate may be gone after a look at it."""
     task = service.Task(None, {"ask": "clip"}, bytearray())
     task.frames.empty = lambda: False  # as it was before the other thread took the plate
-    task.end()
-    assert task.cancelled.is_set()
+    task.end(service.OVER)
+    assert task.ended == service.OVER
+
+
+def test_first_reason_of_an_end_counts():
+    task = service.Task(None, {"ask": "clip"}, bytearray())
+    task.stop(link.HELD)
+    task.stop(service.HUNG_UP)
+    task.end(service.OVER)
+    assert task.ended == link.HELD
 
 
 def test_key_cut_short_ends_the_connection(running, monkeypatch):
@@ -502,7 +510,7 @@ def test_the_log_tells_of_clients_that_went(running, said):
     first.close()
     running.keyer.gate.set()
     until(lambda: "frame id 1, width 1, height 1: " in said().partition("begins")[2])
-    assert "frame id 1, width 1, height 1: done" not in said()
+    assert "frame id 1, width 1, height 1: its client hung up, " in said()
 
 
 def test_a_message_without_a_job_is_refused(running):
@@ -517,9 +525,10 @@ def test_the_log_says_hung_up_only_of_one_that_did(running, said, monkeypatch):
     real = service.Task.answer
 
     def answer_late(task, status, *pixels, **more):
-        real(task, status, *pixels, **more)
+        reached = real(task, status, *pixels, **more)
         if status == "done":
-            task.cancelled.set()
+            task.stop(link.CANCELLED)
+        return reached
 
     monkeypatch.setattr(service.Task, "answer", answer_late)
     ask_frame(client, 1)
