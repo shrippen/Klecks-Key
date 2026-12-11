@@ -18,7 +18,8 @@ RVM_STEP = 8  # RVM runs over at most this many frames at a time
 FOUNDATION_STEP = 4
 LOOP_VERSION = 2  # raise it when a change of the loop changes the pixels: a keying of an older loop is not resumed
 CYCLE_FRAMES = 96  # about; the cycle is the next multiple of what Hann windows and RVM steps need
-WINDOWS = (80, 48, 24, 16, 8)  # tried largest first
+MIN_WINDOW, MAX_WINDOW = 2, 80  # frames the model sees together
+MODEL_GB = 5.5  # the groups together, beside what the largest of them needs to work
 GIB = 2**30
 BF16_BYTES = 2
 CHANNELS = 3
@@ -66,6 +67,11 @@ def pads(height: int, width: int) -> tuple[int, int, int, int]:
     full_h, full_w = padded(height, width)
     top, left = (full_h - height) // 2, (full_w - width) // 2
     return left, full_w - width - left, top, full_h - height - top
+
+
+def stride_of(window: int) -> int:
+    """Each Hann window overlaps the next by half."""
+    return max(1, window // 2)
 
 
 def window_starts(total: int, window: int, stride: int) -> list[int]:
@@ -130,13 +136,17 @@ def need_gb(height: int, width: int, frames: int, window: int) -> float:
     full_h, full_w = padded(height, width)
     peak = peak_gb(full_h * full_w / MEGA, min(window, frames))
     view = full_h * full_w * CHANNELS * BF16_BYTES / GIB
-    held = 2 * cycle_frames(window, max(1, window // 2)) + window
+    held = 2 * cycle_frames(window, stride_of(window)) + window
     return peak * MARGIN_SCALE + MARGIN_GB + held * view
 
 
-def pick_window(free_gb: float, height: int, width: int, frames: int) -> int:
-    """The largest of WINDOWS that fits `free_gb`; the smallest when none does."""
-    for window in WINDOWS:
-        if need_gb(height, width, frames, window) <= free_gb:
-            return window
-    return WINDOWS[-1]
+def frame_need_gb(height: int, width: int) -> float:
+    """What a single frame needs with the whole model on the card."""
+    full_h, full_w = padded(height, width)
+    return MODEL_GB + peak_gb(full_h * full_w / MEGA, 1) * MARGIN_SCALE + MARGIN_GB
+
+
+def largest_window(free_gb: float, height: int, width: int, frames: int) -> int:
+    """The longest window that fits `free_gb`; 0: none."""
+    fitting = [w for w in range(MIN_WINDOW, MAX_WINDOW + 1) if need_gb(height, width, frames, w) <= free_gb]
+    return max(fitting, default=0)

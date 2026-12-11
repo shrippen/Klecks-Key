@@ -26,11 +26,9 @@ from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vra
 from journal import log
 from service import TEXT_LIMIT, Clip
 
-WEIGHTS_GB = 5.5  # the groups together, beside what the largest of them needs to work
 INSTALL_ENV = "CORRIDORKEY_DIR"
 PLATE = np.float16
 RGB = 3
-MIN_WINDOW = 2
 SETUP = Path(__file__).resolve().parents[1] / "setup.sh"
 STILL_S = 10.0  # how often a client hears that the models still come
 ROUNDING = 1e-6  # 1080 x 2/3 is 720, not 721
@@ -182,10 +180,7 @@ class Keeper:
 
     def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
         answer: list = []
-        size = _inner(job)
-        megapixels = math.prod(plan.padded(*size)) / plan.MEGA
-        need = WEIGHTS_GB + plan.peak_gb(megapixels, 1) * plan.MARGIN_SCALE + plan.MARGIN_GB
-        resident = not job.get("low_memory") and need <= self._budget_gb(job)
+        resident = not job.get("low_memory") and plan.frame_need_gb(*_inner(job)) <= self._budget_gb(job)
         for whole in (True, False) if resident else (False,):
             try:
                 self._run(job | {"frames": 1, "window": 1}, iter([(job, pixels)]), lambda _, key: answer.append(key), None, whole)
@@ -197,7 +192,7 @@ class Keeper:
         return link.used(job), answer[0]
 
     def clip(self, job: dict, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
-        window = max(MIN_WINDOW, min(job["window"], self._largest(job)))  # it tries even when the estimate says no
+        window = max(plan.MIN_WINDOW, min(job["window"], self._largest(job)))  # it tries even when the estimate says no
         clip.started(window)
         try:
             self._run(job | {"window": window}, frames, clip.give, clip, False)
@@ -225,7 +220,7 @@ class Keeper:
     def _run(self, job: dict, frames, give, clip: Clip | None, resident: bool) -> None:
         height, width = size = _inner(job)
         plates = Plates(frames, job, size)
-        inner = job | {"height": height, "width": width, "stride": max(1, job["window"] // 2)}
+        inner = job | {"height": height, "width": width, "stride": plan.stride_of(job["window"])}
         loop = ServedLoop(inner, self._model, plates, Keys((job["height"], job["width"]), give), clip, resident)
         plates.loop = loop
         try:
@@ -242,9 +237,4 @@ class Keeper:
         return min(free + own, share * total) / plan.GIB
 
     def _largest(self, job: dict) -> int:
-        """The longest window that fits, up to the longest `render.py` tries; 0: none."""
-        size = _inner(job)
-        budget = self._budget_gb(job)
-        fitting = [w for w in range(MIN_WINDOW, max(plan.WINDOWS) + 1) if plan.need_gb(*size, job["frames"], w) <= budget]
-        return max(fitting, default=0)
-
+        return plan.largest_window(self._budget_gb(job), *_inner(job), job["frames"])

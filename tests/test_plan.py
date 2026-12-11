@@ -89,21 +89,24 @@ def test_peak_grows_with_picture_and_window():
     assert plan.peak_gb(2.07, 48) > plan.peak_gb(2.07, 24)
 
 
-def test_window_choice_from_free_memory():
-    sizes = [plan.pick_window(free, 1080, 1920, 600) for free in (4, 8, 12, 16, 24, 40, 80)]
+def test_largest_window_from_free_memory():
+    sizes = [plan.largest_window(free, 1080, 1920, 600) for free in (1, 4, 8, 12, 16, 24, 40, 80)]
 
     assert sizes == sorted(sizes)
-    assert sizes[0] == plan.WINDOWS[-1]  # nothing fits: the smallest
-    assert sizes[-1] == plan.WINDOWS[0]
-    assert set(sizes) <= set(plan.WINDOWS)
+    assert sizes[0] == 0  # nothing fits
+    assert sizes[-1] == plan.MAX_WINDOW
 
 
-def test_window_choice_leaves_the_margin():
-    window = plan.pick_window(20.0, 1080, 1920, 600)
+def test_largest_window_leaves_the_margin():
+    window = plan.largest_window(20.0, 1080, 1920, 600)
 
-    assert plan.need_gb(1080, 1920, 600, window) <= 20.0
-    larger = [w for w in plan.WINDOWS if w > window]
-    assert all(plan.need_gb(1080, 1920, 600, w) > 20.0 for w in larger)
+    assert window == 53
+    assert plan.need_gb(1080, 1920, 600, window) <= 20.0 < plan.need_gb(1080, 1920, 600, window + 1)
+
+
+def test_a_frame_with_the_whole_model_needs_more_than_a_group():
+    assert plan.frame_need_gb(1080, 1920) == pytest.approx(plan.MODEL_GB + 2.8 * plan.MARGIN_SCALE + plan.MARGIN_GB, abs=0.1)
+    assert plan.frame_need_gb(1080, 1920) < plan.frame_need_gb(2160, 3840)
 
 
 def test_a_short_clip_needs_less():
