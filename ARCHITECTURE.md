@@ -91,7 +91,7 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
   answer or refusal reason. Clients stop at a version they do not know, so it does not rise for a field with a
   default that keeps the old result, nor for a job an old client never asks.
 - `LOOP_VERSION` (`plan.py`) rises when the same clip would come out different, whatever the cause: the loop, the
-  resizing or the hints in `keeper.py`, another CorridorKey commit or other weights.
+  hints in `keeper.py`, another CorridorKey commit or other weights.
 - CorridorKey's commit and the weights' stand in `setup.sh`, the packages in `setup/constraints.txt`. The hello
   reports the commit the installation really has.
 
@@ -102,7 +102,7 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 | A new kind of job | Its name in `link.py`; `service.py` (queued or answered at once, when refused); if it needs the model: `Keyer`, `keeper.py` and `fake.py`; `PROTOCOL.md`; a test with the test's own keyer. |
 | A new field of a job | `PROTOCOL.md` with its default; `Job` in `link.py`, which reads and checks it; `keeper.py`, which follows it; `fake.py` if it can honour it; a test. `render.py` only if the loop itself must act differently. |
 | A new answer or refusal reason | `link.py`, `PROTOCOL.md`, `SERVICE_VERSION`. |
-| A change of the pixels | `render.py` (the loop) or `keeper.py` (resizing, hints); `LOOP_VERSION`; the difference measured on green screen footage in the PR. |
+| A change of the pixels | `render.py` (the loop) or `keeper.py` (hints); `LOOP_VERSION`; the difference measured on green screen footage in the PR. |
 | What a window needs, the order of a clip | `plan.py` and its test. |
 | Who gets the card when, idle times | `service.py`; the times a client relies on also in `PROTOCOL.md`. |
 | A new CorridorKey version | Commit and weights in `setup.sh`, `setup/constraints.txt`, whether `setup/autocast.patch` still fits or is needed; the private functions `render.py` borrows; the memory table in `plan.py` (copied from CorridorKey's); `LOOP_VERSION`; `NOTICE.md` if what is derived changes. |
