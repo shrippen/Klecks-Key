@@ -110,12 +110,5 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 
 ## Known deviations
 
-- `render.py` can still be started on its own and talked to through pipes (`main`, the two pipe threads, the
-  progress lines, `protocol.py`). Only `tests/test_card.py` still does; Klecks never started this copy. That entry
-  and `protocol.py` are to go, the names of the two outputs (`Output`, `RGB`) to move into `render.py`. (`AUDIT.md`,
-  finding 1.)
-- For that entry the loop still renders cutout and checkerboard, despills, reads a hint from a picture file and
-  prints progress lines; the service asks it for alpha and foreground only. Goes with the pipe entry. (`AUDIT.md`,
-  finding 1.)
 - Three uses are missing in the drawing above: `keeper.py` and `serve.py` import `plan.py`, `serve.py` imports
   `link.py`. (`AUDIT.md`, finding 9.)

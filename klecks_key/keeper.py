@@ -21,15 +21,15 @@ import torch.nn.functional as F
 
 import link
 import plan
-import protocol
 import render
 from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
 from journal import log
 from service import TEXT_LIMIT, Clip
 
 WEIGHTS_GB = 5.5  # the groups together, beside what the largest of them needs to work
+INSTALL_ENV = "CORRIDORKEY_DIR"
 PLATE = np.float16
-KEY_CHANNELS = 4
+RGB = 3
 MIN_WINDOW = 2
 SETUP = Path(__file__).resolve().parents[1] / "setup.sh"
 STILL_S = 10.0  # how often a client hears that the models still come
@@ -37,11 +37,10 @@ ROUNDING = 1e-6  # 1080 x 2/3 is 720, not 721
 
 
 class ServedLoop(render.Loop):
-    """The loop with what a client may ask beyond `render.py`'s job: a hint on any frame, both strengths, and an end."""
+    """The loop with what a client may ask beyond one plain run: a hint on any frame, both strengths, and an end."""
 
     def __init__(self, job: dict, model, frames, results, clip: Clip | None, resident: bool):
-        fields = {"outputs": ["alpha", "fg"], "despill": 0.0, "hint": None}
-        super().__init__(job | fields, model, frames, results)
+        super().__init__(job, model, frames, results)
         self._clip = clip
         self._resident = resident
         self._strength = float(job.get("hint_strength", render.HINT_QUALITY))
@@ -53,9 +52,6 @@ class ServedLoop(render.Loop):
             return super().use(group)
         for module in self.groups.values():
             module.cuda()
-
-    def report(self) -> None:
-        """Nothing: every key goes out on its own, and the service prints no progress."""
 
     def stage1(self, window: plan.Window, windows: int, ready: list) -> None:
         if self._clip is not None:
@@ -94,7 +90,7 @@ class Plates:
     def get(self) -> np.ndarray:
         head, pixels = next(self._frames)
         height, width = self._full
-        plate_size = height * width * protocol.RGB
+        plate_size = height * width * RGB
         wanted = plate_size + (height * width if head.get("hint") else 0)
         values = np.frombuffer(pixels, PLATE)
         if values.size != wanted:
@@ -107,25 +103,19 @@ class Plates:
             padded = np.pad(hint[..., 0], ((top, bottom), (left, right)))
             self.loop.given[self._next] = torch.from_numpy(padded[None]).to(torch.bfloat16)
         self._next += 1
-        return _resized(values[:plate_size].reshape(height, width, protocol.RGB), self._size, "area").astype(PLATE)
+        return _resized(values[:plate_size].reshape(height, width, RGB), self._size, "area").astype(PLATE)
 
 
 class Keys:
-    """The loop's queue of results: a frame's alpha and foreground together, at the plate's size, to `give`."""
+    """The loop's queue of results: a frame's foreground and alpha together, at the plate's size, to `give`."""
 
     def __init__(self, full: tuple[int, int], give):
         self._full = full
         self._give = give
-        self._parts: dict[int, dict] = {}
 
-    def put(self, item: tuple[int, protocol.Output, np.ndarray]) -> None:
-        frame, output, pixels = item
-        parts = self._parts.setdefault(frame, {})
-        parts[output] = pixels
-        if len(parts) < 2:
-            return
-        del self._parts[frame]
-        key = np.concatenate([parts[protocol.Output.FG], parts[protocol.Output.ALPHA]], axis=2)
+    def put(self, item: tuple[int, np.ndarray, np.ndarray]) -> None:
+        frame, foreground, alpha = item
+        key = np.concatenate([foreground, alpha], axis=2)
         key = np.ascontiguousarray(_resized(key, self._full, "bilinear"), np.float32)
         self._give(frame, memoryview(key).cast("B"))
 
@@ -178,7 +168,7 @@ class Keeper:
 
     def load(self, still: Callable[[], None]) -> None:
         fetch_models(still)
-        paths = RuntimePaths.from_package(Path(os.environ[render.INSTALL_ENV]), None)
+        paths = RuntimePaths.from_package(Path(os.environ[INSTALL_ENV]), None)
         try:
             self._model = load_model(paths, device=render.DEVICE)
             configure_low_vram_inference(self._model, InferenceConfig())

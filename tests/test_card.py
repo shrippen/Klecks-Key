@@ -1,4 +1,4 @@
-"""The keying service with the real model: the same key as `render.py`, hints that count, the card given back.
+"""The keying service with the real model: the same key as the plain loop, hints that count, the card given back.
 
 Skipped when CorridorKey is not set up or the card is in use.
 """
@@ -11,10 +11,9 @@ import time
 
 import link
 import numpy as np
-import protocol
 import pytest
 import service
-from install import ENVIRONMENT, LOOP, PYTHON, needs_install
+from install import ENVIRONMENT, LOOP, PYTHON, needs_install, python
 
 pytestmark = needs_install
 
@@ -138,35 +137,53 @@ def card_free_gb() -> float:
         return 0
 
 
-def rendered(pictures, folder) -> dict[tuple[int, protocol.Output], np.ndarray]:
-    """The clip through `render.py` as a program of its own."""
-    path = folder / "results"
-    with open(path, "wb") as results:
-        job = {"frames": len(pictures), "height": SIZE, "width": SIZE, "window": WINDOW, "stride": WINDOW // 2,
-               "outputs": ["alpha", "fg"], "despill": 0.0, "hint": None, "result_fd": results.fileno()}  # fmt: skip
-        feed = json.dumps(job).encode() + b"\n" + b"".join(plate.tobytes() for plate in pictures)
-        subprocess.run([PYTHON, LOOP / "render.py"], input=feed, env=ENVIRONMENT, pass_fds=[results.fileno()], check=True)
+# The clip through the plain loop, the model loaded as CorridorKey does: no service, no keeper.
+LOOP_SCRIPT = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np
+import torch
+import render
+from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
 
-    made, data, at = {}, path.read_bytes(), 0
-    while at < len(data):
-        n, code, height, width, channels = protocol.HEADER.unpack_from(data, at)
-        at += protocol.HEADER.size
-        pixels = np.frombuffer(data, np.float32, height * width * channels, at)
-        made[n, protocol.Output(code)] = pixels.reshape(height, width, channels)
-        at += pixels.nbytes
-    return made
+plates = np.load(sys.argv[1])
+count, height, width, _ = plates.shape
+window = int(sys.argv[2])
+model = load_model(RuntimePaths.from_package(Path(os.environ["CORRIDORKEY_DIR"]), None), device=render.DEVICE)
+configure_low_vram_inference(model, InferenceConfig())
+job = {"frames": count, "height": height, "width": width, "window": window, "stride": window // 2}
+keys = np.empty((count, height, width, 4), np.float32)
 
 
-def test_clip_is_what_render_makes(client, tmp_path):
+def put(item):
+    frame, foreground, alpha = item
+    keys[frame] = np.concatenate([foreground, alpha], axis=2)
+
+
+feed = iter(plates)
+with torch.no_grad():
+    render.Loop(job, model, SimpleNamespace(get=lambda: next(feed)), SimpleNamespace(put=put)).run()
+np.save(sys.argv[3], keys)
+"""
+
+
+def rendered(pictures, folder) -> np.ndarray:
+    plates, keys = folder / "plates.npy", folder / "keys.npy"
+    np.save(plates, np.stack(pictures))
+    done = python("-c", LOOP_SCRIPT, str(plates), str(WINDOW), str(keys))
+    assert done.returncode == 0, done.stderr
+    return np.load(keys)
+
+
+def test_clip_is_what_the_loop_makes(client, tmp_path):
     pictures = plates()
-    served = clip(client, pictures)
+    served = np.stack(clip(client, pictures))
     release(client)
 
-    made = rendered(pictures, tmp_path)
-    worst = max(np.abs(served[n][..., 3] - made[n, protocol.Output.ALPHA][..., 0]).max() for n in range(FRAMES))
-    colour = max(np.abs(served[n][..., :3] - made[n, protocol.Output.FG]).max() for n in range(FRAMES))
-    print(f"service against render.py: alpha {worst:.4f}, foreground {colour:.4f}")
-    assert worst < SAME and colour < SAME
+    apart = np.abs(served - rendered(pictures, tmp_path))
+    print(f"service against the loop: alpha {apart[..., 3].max():.4f}, foreground {apart[..., :3].max():.4f}")
+    assert apart.max() < SAME
 
 
 def test_hints_on_every_frame_of_a_clip(client):

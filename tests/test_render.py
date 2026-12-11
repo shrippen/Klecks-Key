@@ -48,7 +48,7 @@ for name, level in (("nobody", 0.04), ("someone", 0.6)):
         count, size = rgb.shape[1], rgb.shape[-2:]
         return {"aux": torch.full((1, count, 1, *size), level), "baton": torch.zeros(1, count, 2, 8, 8)}
 
-    job = {"frames": 12, "height": 100, "width": 120, "window": 8, "stride": 4, "outputs": [], "despill": 0.5, "hint": None}
+    job = {"frames": 12, "height": 100, "width": 120, "window": 8, "stride": 4}
     loop = render.Loop(job, SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=stage1, stage2=None), None, None)
     loop.take = lambda first, end: loop.model_view.update({t: torch.zeros(3, *loop.shape) for t in range(first, end)})
     loop.features = lambda first, end: [d.update({t: torch.zeros(1) for t in range(first, end)}) for d in (loop.moge, loop.cradio)]
@@ -56,30 +56,6 @@ for name, level in (("nobody", 0.04), ("someone", 0.6)):
     loop.refine = lambda ready: None
     loop.run()
     found[name] = asked[1]
-print(json.dumps(found))
-"""
-
-# The quality the first window's hint gets, for a hint that shows nobody and one that shows someone; no model runs.
-FIRST_HINT_SCRIPT = """
-import json, sys, tempfile
-from pathlib import Path
-from types import SimpleNamespace
-import numpy as np, torch
-from PIL import Image
-import render
-
-render.DEVICE = "cpu"
-found = {}
-for name, level in (("nobody", 0), ("someone", 255)):
-    path = Path(tempfile.mkdtemp(dir=sys.argv[1])) / "hint.png"
-    Image.fromarray(np.full((100, 120), level, np.uint8)).save(path)
-    job = {"frames": 8, "height": 100, "width": 120, "window": 8, "stride": 4, "outputs": [], "despill": 0.5, "hint": str(path)}
-    model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
-    loop = render.Loop(job, model, None, None)
-    loop.take = loop.features = lambda first, end: None
-    loop.use = lambda group: None
-    loop.stage1 = lambda window, windows, ready: found.__setitem__(name, round(float(loop.hints(window)[1][0, 0]), 2))
-    loop.run()
 print(json.dumps(found))
 """
 
@@ -101,12 +77,3 @@ def test_an_empty_matte_is_not_carried_on():
     assert done.returncode == 0, done.stderr
 
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {"nobody": [-1.0] * 8, "someone": [0.95] * 4 + [0.0] * 4}
-
-
-@needs_install
-def test_a_hint_that_shows_nobody_is_none(tmp_path):
-    """A keying resumed at an empty frame gets that frame's kept alpha as its hint."""
-    done = python("-c", FIRST_HINT_SCRIPT, str(tmp_path))
-    assert done.returncode == 0, done.stderr
-
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == {"nobody": -1.0, "someone": 0.95}

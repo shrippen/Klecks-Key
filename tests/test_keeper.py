@@ -169,7 +169,7 @@ import json
 from types import SimpleNamespace
 import numpy as np
 import torch
-import keeper, link, protocol, render
+import keeper, link, render
 
 render.DEVICE = "cpu"
 found = {}
@@ -186,8 +186,7 @@ class Echo(keeper.ServedLoop):
         for frame in range(self.total):
             seen = self.frames.get()
             found["seen"] = seen.shape
-            self.results.put((frame, protocol.Output.ALPHA, seen[..., :1].astype(np.float32)))
-            self.results.put((frame, protocol.Output.FG, seen.astype(np.float32)))
+            self.results.put((frame, seen.astype(np.float32), seen[..., :1].astype(np.float32)))
 
 
 def served(loop):
