@@ -40,7 +40,8 @@ Top row first, channels interleaved, no padding, little endian.
 | Hint | float16 | 1, 0 to 1, the subject is 1; follows the plate directly |
 | Key | float32 | R G B A: linear foreground, not premultiplied, not despilled; alpha 0 to 1 |
 
-The model works at the plate's size, and the key has it too. For a smaller one, send a smaller plate.
+The model works at the plate's size, and the key has it too. For a smaller one, send a smaller plate:
+`scale`, a field of earlier services, is refused (`bad`) unless it is 1.
 
 ## Jobs
 

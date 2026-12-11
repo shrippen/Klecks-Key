@@ -156,8 +156,9 @@ def take(lock) -> bool:
 
 def test_estimate_and_unknown_question(running):
     client = running.client()
-    client.send(ESTIMATE)
-    assert head(client) == {"id": 1, "status": "done", "need_gb": 1.0, "free_gb": 2.0, "window": 8}
+    for ask in (ESTIMATE, {**ESTIMATE, "scale": 1.0}):  # an older Klecks still sends that scale
+        client.send(ask)
+        assert head(client) == {"id": 1, "status": "done", "need_gb": 1.0, "free_gb": 2.0, "window": 8}
     client.send({"ask": "sing", "id": 2})
     assert head(client)["reason"] == "bad"
 

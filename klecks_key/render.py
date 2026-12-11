@@ -32,7 +32,7 @@ NO_HINT = -1.0
 EMPTY_MATTE = 0.05  # a matte that stays below this shows nobody
 EPS = 1e-6
 OUTPUTS = {"alpha", "fg"}  # what CorridorKey renders here: no despill, cutout or checkerboard
-RGB_ORDER = [2, 1, 0]  # CorridorKey renders BGR; a copy, as a reversed view is resized with other rounding
+RGB_ORDER = [2, 1, 0]  # CorridorKey renders BGR
 GROUPS = ("foundations", "stage1", "stage2")
 
 

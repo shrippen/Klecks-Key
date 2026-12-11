@@ -19,7 +19,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
 | `klecks_key/journal.py` | The service's log file and what limits it. |
-| `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (the model's resolution and back, a hint on any frame, what fits the card). |
+| `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (a hint on any frame, what fits the card). |
 | `klecks_key/render.py` | The loop over one job: frames in, window by window through the model's groups, each finished frame out at once. |
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
 | `klecks_key/fake.py`, `example.py` | For writing a client: a keyer without model or card (`serve.py --fake`), and a whole client in 30 lines. |
