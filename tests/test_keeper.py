@@ -161,3 +161,107 @@ def test_missing_models_are_fetched(tmp_path):
     found = json.loads(done.stdout.strip().splitlines()[-1])
     more = {"bad text": "the models could not be fetched: no room", "slow text": "", "full card": "memory"}
     assert found == {"good": "there", "bad": "Refused", "slow": "Cancelled", "asked": "--models", "left": False, **more}
+
+
+# What passes between the client and the loop: the pixels in and out, and the second try when the card is full.
+PIXELS_SCRIPT = """
+import json
+from types import SimpleNamespace
+import numpy as np
+import torch
+import keeper, link, protocol, render
+
+render.DEVICE = "cpu"
+found = {}
+job = {"height": 90, "width": 120, "frames": 1, "window": 2, "scale": 0.5}
+plate = np.empty((90, 120, 3), np.float16)
+plate[:, :60] = 0.1, 0.4, 0.2
+plate[:, 60:] = 0.5, 0.3, 0.7
+
+
+class Echo(keeper.ServedLoop):
+    '''Gives each plate back as the foreground, and its red as the alpha.'''
+
+    def run(self):
+        for frame in range(self.total):
+            seen = self.frames.get()
+            found["seen"] = seen.shape
+            self.results.put((frame, protocol.Output.ALPHA, seen[..., :1].astype(np.float32)))
+            self.results.put((frame, protocol.Output.FG, seen.astype(np.float32)))
+
+
+def served(loop):
+    keeper.ServedLoop = loop
+    made = keeper.Keeper()
+    made._model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
+    made.park = lambda: found.__setitem__("parked", found.get("parked", 0) + 1)
+    return made
+
+
+keeper.Keeper._budget_gb = lambda self, job: 100.0
+used, key = served(Echo).frame(job, bytearray(plate.tobytes()))
+key = np.frombuffer(key, np.float32).reshape(90, 120, 4)
+found["used"] = used
+found["left"], found["right"] = key[45, 10].tolist(), key[45, 110].tolist()
+found["sizes"] = [keeper._inner({"height": 1080, "width": 1920, "scale": scale}) for scale in (1, 0.5, 2 / 3)]
+
+for name, pixels in (("short", plate.tobytes()[:-2]), ("long", plate.tobytes() + bytes(2))):
+    try:
+        served(Echo).frame(job, bytearray(pixels))
+    except ValueError as error:
+        found[name] = str(error)
+
+
+def full(times):
+    '''A loop for which the card is full the first `times` times, and which tries had the whole model on the card.'''
+    tries = []
+
+    class Full(Echo):
+        def run(self):
+            tries.append(self._resident)
+            if len(tries) <= times:
+                raise torch.cuda.OutOfMemoryError("full")
+            super().run()
+
+    return Full, tries
+
+
+for name, times, more in (("once", 1, {}), ("twice", 2, {}), ("low memory", 1, {"low_memory": True})):
+    found["parked"] = 0
+    loop, tries = full(times)
+    try:
+        served(loop).frame(job | more, bytearray(plate.tobytes()))
+        outcome = "keyed"
+    except link.Refused as error:
+        outcome = error.reason
+    found[name] = [outcome, tries, found["parked"]]
+
+loop, tries = full(1)
+clip = SimpleNamespace(started=lambda window: None, give=lambda frame, key: None, check=lambda: None)
+try:
+    served(loop).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
+except link.Refused as error:
+    found["clip"] = [error.reason, tries]
+print(json.dumps(found))
+"""
+
+
+@needs_install
+def test_pixels_between_client_and_loop():
+    done = python("-c", PIXELS_SCRIPT)
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+
+    near = pytest.approx
+    assert found["seen"] == [45, 60, 3]
+    assert found["sizes"] == [[1080, 1920], [540, 960], [720, 1280]]
+    assert found["left"] == near([0.1, 0.4, 0.2, 0.1], abs=1e-3)  # red, green, blue, alpha, at the plate's size
+    assert found["right"] == near([0.5, 0.3, 0.7, 0.5], abs=1e-3)
+    assert found["used"] == {"scale": 0.5, "hint": False, "hint_strength": 0.95}
+    assert found["short"] == "32399 values instead of 32400"
+    assert found["long"] == "32401 values instead of 32400"
+
+    assert found["once"] == ["keyed", [True, False], 1]  # first with the whole model on the card, then a group at a time
+    assert found["twice"] == ["memory", [True, False], 2]
+    assert found["low memory"] == ["memory", [False], 1]
+    assert found["clip"] == ["memory", [False]]
