@@ -60,16 +60,26 @@ at_commit() {
     [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ]
 }
 
-# The notes of packages whose copying was cut off: pip and uv write INSTALLER and RECORD last.
+# The notes of packages whose copying was cut off: pip and uv write INSTALLER and RECORD last. Only of those this script
+# puts in, and only in .venv itself: other tools write no INSTALLER.
 packages_cut_off() {
     "$PYTHON" -c '
-import site
+import re, sys, sysconfig
 from pathlib import Path
 
-for folder in (found for root in site.getsitepackages() for found in Path(root).glob("*.dist-info")):
-    if not ((folder / "INSTALLER").exists() and (folder / "RECORD").exists()):
+def plain(name):
+    return re.sub("[-_.]+", "-", name).lower()
+
+ours = {plain(line.split("==")[0]) for line in open(sys.argv[1]) if "==" in line} | {"utils3d", "pip"}
+for folder in Path(sysconfig.get_path("purelib")).glob("*.dist-info"):
+    whole = (folder / "INSTALLER").exists() and (folder / "RECORD").exists()
+    if plain(folder.name.split("-")[0]) in ours and not whole:
         print(folder)
-' 2>/dev/null || true
+' "$CONSTRAINTS" 2>/dev/null || true
+}
+
+has_pip() {
+    "$PYTHON" -c 'import importlib.metadata as found, pip; found.version("pip")' 2>/dev/null
 }
 
 # The packages of constraints.txt that are not there in that version, one per line; CUDA builds ("2.15.0+cu132") count.
@@ -178,8 +188,12 @@ fetch() {
 }
 
 packages() {
-    local pip=("$PYTHON" -m pip)
+    local pip=("$PYTHON" -m pip) note
     step packages
+    while read -r note; do
+        rm -rf "$note"  # else the package passes for complete and is not put in again
+    done < <(packages_cut_off)
+
     local empty=no  # then it may have been cut off while it was made, and is made again
     if [ ! -x "$PYTHON" ] || ! compgen -G "$INSTALL/.venv/lib/python*/site-packages/*.dist-info" >/dev/null; then
         empty=yes
@@ -188,15 +202,10 @@ packages() {
         [ "$empty" = no ] || uv venv --allow-existing --python "$PYTHON_VERSION" "$INSTALL/.venv"
         pip=(env VIRTUAL_ENV="$INSTALL/.venv" uv pip)
     elif command -v "python$PYTHON_VERSION" >/dev/null; then
-        "$PYTHON" -m pip --version >/dev/null 2>&1 || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
+        has_pip || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
     else
         fail "needs uv or python$PYTHON_VERSION"
     fi
-
-    local note
-    while read -r note; do
-        rm -rf "$note"  # else the package passes for complete and is not put in again
-    done < <(packages_cut_off)
 
     "${pip[@]}" install --index-url "$TORCH_INDEX" "$(grep '^torch==' "$CONSTRAINTS")" "$(grep '^torchvision==' "$CONSTRAINTS")"
     "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
