@@ -3,7 +3,6 @@
 Skipped when CorridorKey is not set up or the card is in use.
 """
 
-import json
 import signal
 import socket
 import subprocess
