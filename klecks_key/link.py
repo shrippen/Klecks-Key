@@ -43,8 +43,9 @@ FAILED = "failed"
 RGB = 3
 SAMPLE_BYTES = 2  # of a plate and a hint: float16
 WHOLE = ("height", "width", "frames", "window")  # 1 or more
-SHARES = ("scale", "memory_share")  # above 0, at most 1
+SHARES = ("memory_share",)  # above 0, at most 1
 STRENGTHS = ("hint_strength", "carry_strength")  # 0 to 1
+WHOLE_SIZE = 1
 
 
 class Broken(ConnectionError):
@@ -67,7 +68,6 @@ class Job:
     width: int
     frames: int = 1
     window: int = 1
-    scale: float = 1.0
     hint: bool = False
     hint_strength: float = 0.95
     carry_strength: float = 0.95
@@ -83,6 +83,9 @@ class Job:
                 raise Refused(BAD, f"{name} is missing")
             if type(head[name]) is not int or head[name] < 1:
                 raise Refused(BAD, f"{name} is a whole number above 0")
+
+        if head.get("scale", WHOLE_SIZE) != WHOLE_SIZE:  # a field of before; ignored it would give another key than asked
+            raise Refused(BAD, "scale is gone: the model works at the plate's size, so send a smaller plate")
 
         given = {name: head[name] for name in whole}
         for name in (*SHARES, *STRENGTHS):
@@ -102,7 +105,7 @@ class Job:
 
     def used(self) -> dict:
         """What the answer to a frame repeats."""
-        return {"scale": self.scale, "hint": self.hint, "hint_strength": self.hint_strength}
+        return {"hint": self.hint, "hint_strength": self.hint_strength}
 
 
 class Link:
