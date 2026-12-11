@@ -16,7 +16,7 @@ everything the user sees are the business of the program that asks.
 ## Set up
 
 ```sh
-./setup.sh           # may be run again, what is right stays
+./setup.sh           # may be stopped and run again, what is right stays
 ./setup.sh --check   # only looks
 ```
 

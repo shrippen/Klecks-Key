@@ -5,6 +5,9 @@
 #   ./setup.sh           set up
 #   ./setup.sh --check   only say whether everything is in place (exit 1 when not)
 #   ./setup.sh --models  only the models that are missing; the service asks for this before it loads them
+#
+# May be stopped at any time; the next run goes on from there. Each part it fetches is announced on a line
+# "klecks-key: step corridorkey|packages|models" for a program that shows how far it is.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +26,7 @@ CONSTRAINTS="$HERE/setup/constraints.txt"
 STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
 
 PYTHON="$INSTALL/.venv/bin/python"
+UNFINISHED="$INSTALL/.klecks-key-unfinished"  # there while packages are put in
 PARTS=(  # a model's file and the MB it needs
     "weights/corridorkey_v2.safetensors 2600"
     "weights/foundation_stats.safetensors 1"
@@ -34,6 +38,10 @@ PARTS=(  # a model's file and the MB it needs
 fail() {
     echo "klecks-key: $*" >&2
     exit 1
+}
+
+step() {
+    echo "klecks-key: step $1"
 }
 
 # What was changed in the checkout: "nothing", "patch" (ours, and nothing else) or "other".
@@ -55,6 +63,10 @@ at_commit() {
 
 # The packages of constraints.txt that are not there in that version, one per line; CUDA builds ("2.15.0+cu132") count.
 packages_missing() {
+    if [ -e "$UNFINISHED" ]; then
+        echo "packages (unfinished)"
+        return
+    fi
     "$PYTHON" -c '
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -138,10 +150,14 @@ room() {
 
 # The makers' checkout at COMMIT. One that is there at another commit or with other changes is not touched.
 fetch() {
+    local part="$INSTALL.part"  # a clone cut off must not pass for a changed checkout
     if [ ! -e "$INSTALL" ]; then
+        step corridorkey
+        rm -rf "$part"
         mkdir -p "$(dirname "$INSTALL")"
-        git clone --no-checkout "$SOURCE" "$INSTALL"
-        git -C "$INSTALL" checkout --quiet "$COMMIT"
+        git clone --no-checkout "$SOURCE" "$part"
+        git -C "$part" checkout --quiet "$COMMIT"
+        mv "$part" "$INSTALL"
     fi
     at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; move it away and run this again"
 
@@ -153,6 +169,12 @@ fetch() {
 
 packages() {
     local pip=("$PYTHON" -m pip)
+    step packages
+    if [ -e "$UNFINISHED" ] || [ ! -x "$PYTHON" ]; then
+        rm -rf "$INSTALL/.venv"  # a package half copied looks complete
+    fi
+    touch "$UNFINISHED"
+
     if command -v uv >/dev/null; then
         [ -x "$PYTHON" ] || uv venv --python "$PYTHON_VERSION" "$INSTALL/.venv"
         pip=(env VIRTUAL_ENV="$INSTALL/.venv" uv pip)
@@ -164,10 +186,12 @@ packages() {
 
     "${pip[@]}" install --index-url "$TORCH_INDEX" "$(grep '^torch==' "$CONSTRAINTS")" "$(grep '^torchvision==' "$CONSTRAINTS")"
     "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
+    rm "$UNFINISHED"
 }
 
 # From CorridorKey's own repository and the publishers it names, by its own script.
 fetch_models() {
+    step models
     "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
 }
 

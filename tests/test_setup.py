@@ -185,3 +185,44 @@ def test_room_for_what_is_missing_only(place):
     assert _setup(place, "--models", command=command).returncode == 0
     large.unlink()
     assert "1 GB free, 2 GB are needed" in _setup(place, "--models", command=command).stderr
+
+
+def test_a_cut_off_install_of_packages_begins_anew(place):
+    """Killed while packages were copied, one may look complete; only the mark knows."""
+    venv = place / "ck/.venv"
+    (place / "ck/.klecks-key-unfinished").touch()
+    assert "unfinished" in _setup(place, "--check").stderr
+
+    tools = place / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\n[ "$1" = venv ] && mkdir -p {venv}/bin && cp -p {place}/python {place}/packages {venv}/bin\nexit 0\n')
+    (tools / "uv").chmod(0o755)
+    for name in ("python", "packages"):
+        shutil.copy(venv / "bin" / name, place / name)
+    (venv / "half").touch()
+    done = _setup(place, command=("env", f"PATH={tools}:{os.environ['PATH']}", "./setup.sh"))
+
+    assert done.returncode == 0, done.stderr
+    assert not (venv / "half").exists()
+    assert "klecks-key: step packages\n" in done.stdout
+    assert IN_PLACE in _setup(place, "--check").stdout
+
+
+def test_a_cut_off_clone_is_fetched_anew(place):
+    source = place / "source"
+    shutil.move(place / "ck", source)
+    script = place / "repo/setup.sh"
+    script.write_text(re.sub(r"^SOURCE=\S+", f"SOURCE={source}", script.read_text(), flags=re.M))
+    half = place / "ck.part"
+    half.mkdir()
+    (half / "half").touch()
+
+    tools = place / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text("#!/bin/sh\nexit 1\n")  # it ends at the packages
+    (tools / "uv").chmod(0o755)
+    done = _setup(place, command=("env", f"PATH={tools}:{os.environ['PATH']}", "./setup.sh"))
+
+    assert "klecks-key: step corridorkey\n" in done.stdout
+    assert (place / "ck/corridorkey/blocks.py").read_text() == PATCHED
+    assert not half.exists() and not (place / "ck/half").exists()
