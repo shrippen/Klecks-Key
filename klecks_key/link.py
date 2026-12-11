@@ -1,24 +1,7 @@
 """The bytes on the keying service's socket. Stdlib only. Clients frame their messages themselves, see PROTOCOL.md.
 
-A message is SIZES (bytes of the head, bytes of the pixels), the head (JSON), the pixels. Per connection:
-
-    service ──► client   hello: {"service", "loop", "commit"}
-    client  ──► service  {"ask": "frame", "id", "height", "width", ...}   pixels: the plate, then the hint if "hint"
-    service ──► client   {"id", "status": "loading"}                      only when the model has to be loaded first
-                         {"id", "status": "done", ...}                    pixels: the key
-    client  ──► service  {"ask": "clip", "id", "frames", "window", ...}, then per frame {"plate": n, "hint": bool}
-    service ──► client   {"id", "status": "started", "window"}, then per frame {"id", "status": "frame", "frame": n},
-                         {"id", "status": "done"}; frames come while the client still sends
-    client  ──► service  {"ask": "estimate", "height", "width", "frames", "window"}
-    client  ──► service  {"ask": "release", "stop": bool}                 empties the card, see `service.CardLock`
-
-    client  ──► service  {"ask": "cancel", "id"}                          ends that job; its own answer says so
-
-    client  ──► service  {"ask": "end"}                                   ends a service that has nothing to do
-
-    plate: float16 linear Rec.709, H x W x 3; hint: float16, H x W; key: float32 linear foreground and alpha, H x W x 4.
-
-A job ends early when the client hangs up. A refusal: {"id", "status": "refused", "reason", "text"}.
+A message is SIZES (bytes of the head, bytes of the pixels), the head (JSON), the pixels. What heads there are, with
+their fields and answers, is in PROTOCOL.md only.
 """
 
 import json
