@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ WEIGHTS = "f00d"
 
 # Stands for the installation's Python: the packages it "has" are in a file beside it.
 PYTHON = """#!/usr/bin/env bash
-if [ "$1" = -c ]; then
+if [ "$1" = -c ] && [[ "$2" == *"def there"* ]]; then
     exec python3 - "$3" "$(dirname "$0")/packages" <<'END'
 import sys
 wanted, have = (set(open(p).read().split()) for p in sys.argv[1:])
@@ -185,3 +186,99 @@ def test_room_for_what_is_missing_only(place):
     assert _setup(place, "--models", command=command).returncode == 0
     large.unlink()
     assert "1 GB free, 2 GB are needed" in _setup(place, "--models", command=command).stderr
+
+
+def _uv(place: Path, script: str) -> tuple:
+    """The command that runs setup.sh with a made-up uv, which first notes how it was called in `asked`."""
+    tool = place / "tools/uv"
+    tool.parent.mkdir(exist_ok=True)
+    tool.write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\n{script}\n')
+    tool.chmod(0o755)
+    return ("env", f"PATH={tool.parent}:{os.environ['PATH']}", "./setup.sh")
+
+
+def _dist(site: Path, name: str, *files: str) -> Path:
+    folder = site / f"{name}.dist-info"
+    folder.mkdir(parents=True)
+    (folder / "METADATA").write_text(f"Name: {name.split('-')[0]}\nVersion: {name.split('-')[1]}\n")
+    for file in files:
+        (folder / file).touch()
+    return folder
+
+
+def test_a_package_cut_off_is_put_in_again(place):
+    """INSTALLER and RECORD are written last: without them a package looks complete and is not."""
+    venv = place / "ck/.venv"
+    shutil.rmtree(venv)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    whole = _dist(site, "torch-2.0", "INSTALLER", "RECORD")
+    _dist(site, "utils3d-1.0", "INSTALLER", "RECORD")
+    half = _dist(site, "timm-1.0", "RECORD")
+    (site / "mine").touch()
+    assert "missing: timm==1.0," in _setup(place, "--check").stderr
+
+    done = _setup(place, command=_uv(place, f'[ "$2" = install ] && mkdir -p {half} && cp {whole}/* {half} && printf "Name: timm\\nVersion: 1.0\\n" > {half}/METADATA || true'))
+
+    assert done.returncode == 0, done.stderr
+    assert "klecks-key: step packages\n" in done.stdout
+    assert (site / "mine").exists()
+    assert IN_PLACE in _setup(place, "--check").stdout
+
+
+def test_packages_that_cannot_be_loaded_cost_nothing(place):
+    """No network, twice: what was there stays, also another's package without INSTALLER (python-installer writes none),
+    in the environment and in the Python it is made from."""
+    venv, base = place / "ck/.venv", place / "base"
+    shutil.rmtree(venv)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    (site / "base.pth").write_text(f"import site; site.PREFIXES.append({str(base)!r})\n")  # as --system-site-packages does
+    base_site = base / site.relative_to(venv)
+    (site / "mine").touch()
+    others = [_dist(site, "tabulate-0.9", "RECORD"), _dist(base_site, "timm-1.0", "RECORD")]
+    command = _uv(place, "exit 1")
+
+    for _ in range(2):
+        assert _setup(place, command=command).returncode == 1
+    assert (site / "mine").exists()
+    assert all(folder.exists() for folder in others)
+
+
+def test_a_pip_cut_off_is_made_again(place):
+    """Without uv: a pip half copied may start and then fail."""
+    venv = place / "ck/.venv"
+    shutil.rmtree(venv)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    _dist(site, "pip-25.0", "RECORD")
+    (site / "pip").mkdir()
+    (site / "pip/__main__.py").write_text("raise SystemExit(0)")
+    tools = place / "tools"
+    tools.mkdir()
+    for name in ("bash", "env", "git", "realpath", "dirname", "grep", "cut", "df", "tail", "head", "tr", "cat", "rm", "basename", "mkdir"):
+        (tools / name).symlink_to(shutil.which(name))
+    (tools / "python3.12").write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\nexit 1\n')
+    (tools / "python3.12").chmod(0o755)
+
+    _setup(place, command=("env", f"PATH={tools}", "./setup.sh"))
+
+    assert (place / "asked").read_text() == f"-m venv {venv}\n"
+
+
+def test_a_cut_off_clone_is_fetched_anew(place):
+    source = place / "source"
+    shutil.move(place / "ck", source)
+    script = place / "repo/setup.sh"
+    script.write_text(re.sub(r"^SOURCE=\S+", f"SOURCE={source}", script.read_text(), flags=re.M))
+    half, others = place / "ck.klecks-key-part", place / "ck.part"
+    for folder in (half, others):
+        folder.mkdir()
+        (folder / "file").touch()
+
+    done = _setup(place, command=_uv(place, "exit 1"))  # it ends at the packages
+
+    assert "klecks-key: step corridorkey\n" in done.stdout
+    assert (place / "ck/corridorkey/blocks.py").read_text() == PATCHED
+    assert not half.exists() and not (place / "ck/file").exists()
+    assert (others / "file").exists()

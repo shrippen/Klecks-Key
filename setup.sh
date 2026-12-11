@@ -5,6 +5,9 @@
 #   ./setup.sh           set up
 #   ./setup.sh --check   only say whether everything is in place (exit 1 when not)
 #   ./setup.sh --models  only the models that are missing; the service asks for this before it loads them
+#
+# May be stopped at any time; the next run goes on from there. Each part it fetches is announced on a line
+# "klecks-key: step corridorkey|packages|models" for a program that shows how far it is.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +39,10 @@ fail() {
     exit 1
 }
 
+step() {
+    echo "klecks-key: step $1"
+}
+
 # What was changed in the checkout: "nothing", "patch" (ours, and nothing else) or "other".
 changes() {
     local now
@@ -53,17 +60,41 @@ at_commit() {
     [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ]
 }
 
+# The notes of packages whose copying was cut off: pip and uv write INSTALLER and RECORD last. Only of those this script
+# puts in, and only in .venv itself: other tools write no INSTALLER.
+packages_cut_off() {
+    "$PYTHON" -c '
+import re, sys, sysconfig
+from pathlib import Path
+
+def plain(name):
+    return re.sub("[-_.]+", "-", name).lower()
+
+ours = {plain(line.split("==")[0]) for line in open(sys.argv[1]) if "==" in line} | {"utils3d", "pip"}
+for folder in Path(sysconfig.get_path("purelib")).glob("*.dist-info"):
+    whole = (folder / "INSTALLER").exists() and (folder / "RECORD").exists()
+    if plain(folder.name.split("-")[0]) in ours and not whole:
+        print(folder)
+' "$CONSTRAINTS" 2>/dev/null || true
+}
+
+has_pip() {
+    "$PYTHON" -c 'import importlib.metadata as found, pip; found.version("pip")' 2>/dev/null
+}
+
 # The packages of constraints.txt that are not there in that version, one per line; CUDA builds ("2.15.0+cu132") count.
 packages_missing() {
     "$PYTHON" -c '
 import sys
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution
 
 def there(name):
     try:
-        return version(name).split("+")[0]
+        found = distribution(name)
     except PackageNotFoundError:
         return None
+    whole = found.read_text("INSTALLER") is not None and found.read_text("RECORD") is not None
+    return found.version.split("+")[0] if whole else None
 
 wanted = [line.strip() for line in open(sys.argv[1]) if "==" in line]
 missing = [line for line in wanted if there(line.split("==")[0]) != line.split("==")[1]]
@@ -138,10 +169,15 @@ room() {
 
 # The makers' checkout at COMMIT. One that is there at another commit or with other changes is not touched.
 fetch() {
+    local part="$INSTALL.klecks-key-part"  # one cut off must not pass for a changed checkout
     if [ ! -e "$INSTALL" ]; then
+        step corridorkey
+        rm -rf "$part"
         mkdir -p "$(dirname "$INSTALL")"
-        git clone --no-checkout "$SOURCE" "$INSTALL"
-        git -C "$INSTALL" checkout --quiet "$COMMIT"
+        git clone --no-checkout "$SOURCE" "$part"
+        git -C "$part" checkout --quiet "$COMMIT"
+        git -C "$part" apply "$PATCH"
+        mv "$part" "$INSTALL"
     fi
     at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; move it away and run this again"
 
@@ -152,12 +188,21 @@ fetch() {
 }
 
 packages() {
-    local pip=("$PYTHON" -m pip)
+    local pip=("$PYTHON" -m pip) note
+    step packages
+    while read -r note; do
+        rm -rf "$note"  # else the package passes for complete and is not put in again
+    done < <(packages_cut_off)
+
+    local empty=no  # then it may have been cut off while it was made, and is made again
+    if [ ! -x "$PYTHON" ] || ! compgen -G "$INSTALL/.venv/lib/python*/site-packages/*.dist-info" >/dev/null; then
+        empty=yes
+    fi
     if command -v uv >/dev/null; then
-        [ -x "$PYTHON" ] || uv venv --python "$PYTHON_VERSION" "$INSTALL/.venv"
+        [ "$empty" = no ] || uv venv --allow-existing --python "$PYTHON_VERSION" "$INSTALL/.venv"
         pip=(env VIRTUAL_ENV="$INSTALL/.venv" uv pip)
     elif command -v "python$PYTHON_VERSION" >/dev/null; then
-        [ -x "$PYTHON" ] || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
+        has_pip || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
     else
         fail "needs uv or python$PYTHON_VERSION"
     fi
@@ -168,6 +213,7 @@ packages() {
 
 # From CorridorKey's own repository and the publishers it names, by its own script.
 fetch_models() {
+    step models
     "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
 }
 
@@ -182,8 +228,9 @@ models_only() {
 
 starter() {
     mkdir -p "$(dirname "$STARTER")"
-    starter_text > "$STARTER"
-    chmod +x "$STARTER"
+    starter_text > "$STARTER.klecks-key-part"
+    chmod +x "$STARTER.klecks-key-part"
+    mv "$STARTER.klecks-key-part" "$STARTER"
 }
 
 check() {
