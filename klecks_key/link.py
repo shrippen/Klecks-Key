@@ -26,6 +26,7 @@ import select
 import socket
 import struct
 import threading
+from dataclasses import dataclass
 
 SERVICE_VERSION = 1  # raise it when an older client would misread or miss something
 
@@ -56,11 +57,11 @@ MEMORY = "memory"
 BAD = "bad"
 FAILED = "failed"
 
-ANSWERED = {"scale": 1.0, "hint": False, "hint_strength": 0.95}  # a frame's fields that its answer repeats, with defaults
-
-
-def used(job: dict) -> dict:
-    return {name: job.get(name, default) for name, default in ANSWERED.items()}
+RGB = 3
+SAMPLE_BYTES = 2  # of a plate and a hint: float16
+WHOLE = ("height", "width", "frames", "window")  # 1 or more
+SHARES = ("scale", "memory_share")  # above 0, at most 1
+STRENGTHS = ("hint_strength", "carry_strength")  # 0 to 1
 
 
 class Broken(ConnectionError):
@@ -73,6 +74,52 @@ class Refused(Exception):
     def __init__(self, reason: str, text: str):
         super().__init__(text)
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class Job:
+    """What a client asks of the model, read and checked once for every keyer; the defaults are those of PROTOCOL.md."""
+
+    height: int
+    width: int
+    frames: int = 1
+    window: int = 1
+    scale: float = 1.0
+    hint: bool = False
+    hint_strength: float = 0.95
+    carry_strength: float = 0.95
+    memory_share: float = 1.0
+    low_memory: bool = False
+
+    @classmethod
+    def read(cls, head: dict) -> "Job":
+        """Raises Refused for a wrong question. A frame is a clip of one, whatever it says of `frames` and `window`."""
+        whole = WHOLE[:2] if head["ask"] == ASK_FRAME else WHOLE
+        for name in whole:
+            if name not in head:
+                raise Refused(BAD, f"{name} is missing")
+            if type(head[name]) is not int or head[name] < 1:
+                raise Refused(BAD, f"{name} is a whole number above 0")
+
+        given = {name: head[name] for name in whole}
+        for name in (*SHARES, *STRENGTHS):
+            if name not in head:
+                continue
+            value, lowest = head[name], "above 0" if name in SHARES else "at least 0"
+            if type(value) not in (int, float) or not 0 <= value <= 1 or (name in SHARES and value == 0):
+                raise Refused(BAD, f"{name} is {lowest} and at most 1")
+            given[name] = float(value)
+        return cls(**given, hint=bool(head.get("hint")), low_memory=bool(head.get("low_memory")))
+
+    def check(self, pixels: bytes | bytearray, hint: bool) -> None:
+        """Raises Refused when `pixels` are not a plate of this size, with the hint behind it if there is one."""
+        wanted = self.height * self.width * (RGB + hint) * SAMPLE_BYTES
+        if len(pixels) != wanted:
+            raise Refused(BAD, f"{len(pixels)} bytes of pixels instead of {wanted}")
+
+    def used(self) -> dict:
+        """What the answer to a frame repeats."""
+        return {"scale": self.scale, "hint": self.hint, "hint_strength": self.hint_strength}
 
 
 class Link:

@@ -10,7 +10,7 @@ import json, sys
 from types import SimpleNamespace
 import numpy as np
 import torch
-import keeper, plan, render
+import keeper, link, plan, render
 
 render.DEVICE = "cpu"
 SIZE, WINDOW = 64, 4
@@ -24,10 +24,10 @@ def quality(levels, carried=(), **more):
             hint = b"" if level is None else np.full((SIZE, SIZE), level, np.float16).tobytes()
             yield {"hint": level is not None}, plate + hint
 
-    job = {"frames": WINDOW, "height": SIZE, "width": SIZE, "window": WINDOW, "stride": 2, "hint_strength": 0.8, **more}
-    plates = keeper.Plates(frames(), job, (SIZE, SIZE))
+    job = link.Job(SIZE, SIZE, WINDOW, WINDOW, hint_strength=0.8, **more)
+    plates = keeper.Plates(frames(), job)
     model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
-    loop = plates.loop = keeper.ServedLoop(job, model, plates, None, None, False)
+    loop = plates.loop = keeper.ServedLoop(job, WINDOW, model, plates, None, None, False)
     for _ in levels:
         plates.get()
     for frame in carried:
@@ -69,7 +69,7 @@ FAIL_SCRIPT = """
 import gc, json, weakref
 from types import SimpleNamespace
 import numpy as np
-import keeper, render
+import keeper, link, render
 
 gc.disable()
 render.DEVICE = "cpu"
@@ -86,10 +86,10 @@ class Failing(keeper.ServedLoop):
 keeper.ServedLoop = Failing
 served = keeper.Keeper()
 served._model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
-job = {"frames": 4, "height": 64, "width": 64, "window": 4}
+job = link.Job(64, 64, 4, 4)
 plate = ({}, np.zeros((64, 64, 3), np.float16).tobytes())
 try:
-    served._run(job, iter([plate] * 4), None, None, False)
+    served._run(job, 4, iter([plate] * 4), None, None, False)
 except RuntimeError:
     pass
 served._budget_gb = lambda job: 0.0
@@ -166,6 +166,7 @@ def test_missing_models_are_fetched(tmp_path):
 # What passes between the client and the loop: the pixels in and out, and the second try when the card is full.
 PIXELS_SCRIPT = """
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 import numpy as np
 import torch
@@ -173,10 +174,11 @@ import keeper, link, render
 
 render.DEVICE = "cpu"
 found = {}
-job = {"height": 90, "width": 120, "frames": 1, "window": 2, "scale": 0.5}
+job = link.Job(90, 120, window=2, scale=0.5)
 plate = np.empty((90, 120, 3), np.float16)
 plate[:, :60] = 0.1, 0.4, 0.2
 plate[:, 60:] = 0.5, 0.3, 0.7
+plate[60:] += 0.1
 
 
 class Echo(keeper.ServedLoop):
@@ -198,18 +200,12 @@ def served(loop):
 
 
 keeper.Keeper._budget_gb = lambda self, job: 100.0
-used, key = served(Echo).frame(job, bytearray(plate.tobytes()))
+key = served(Echo).frame(job, bytearray(plate.tobytes()))
 key = np.frombuffer(key, np.float32).reshape(90, 120, 4)
-found["used"] = used
-found["left"], found["right"] = key[45, 10].tolist(), key[45, 110].tolist()
-found["sizes"] = [keeper._inner({"height": 1080, "width": 1920, "scale": scale}) for scale in (1, 0.5, 2 / 3)]
-
-for name, pixels in (("short", plate.tobytes()[:-2]), ("long", plate.tobytes() + bytes(2))):
-    try:
-        served(Echo).frame(job, bytearray(pixels))
-    except ValueError as error:
-        found[name] = str(error)
-
+found["left"], found["right"], found["below"] = (key[at].tolist() for at in ((20, 10), (20, 110), (80, 10)))
+found["edge"] = key[20, 58:62, 0].tolist()
+sizes = ((1080, 1), (1080, 0.5), (1080, 2 / 3), (720, 0.55))
+found["sizes"] = [keeper._inner(link.Job(height, height * 16 // 9, scale=scale)) for height, scale in sizes]
 
 def full(times):
     '''A loop for which the card is full the first `times` times, and which tries had the whole model on the card.'''
@@ -225,22 +221,23 @@ def full(times):
     return Full, tries
 
 
-for name, times, more in (("once", 1, {}), ("twice", 2, {}), ("low memory", 1, {"low_memory": True})):
+for name, times, asked in (("once", 1, job), ("twice", 2, job), ("low memory", 1, replace(job, low_memory=True))):
     found["parked"] = 0
     loop, tries = full(times)
     try:
-        served(loop).frame(job | more, bytearray(plate.tobytes()))
+        served(loop).frame(asked, bytearray(plate.tobytes()))
         outcome = "keyed"
     except link.Refused as error:
         outcome = error.reason
     found[name] = [outcome, tries, found["parked"]]
 
+found["parked"] = 0
 loop, tries = full(1)
 clip = SimpleNamespace(started=lambda window: None, give=lambda frame, key: None, check=lambda: None)
 try:
     served(loop).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
 except link.Refused as error:
-    found["clip"] = [error.reason, tries]
+    found["clip"] = [error.reason, tries, found["parked"]]
 print(json.dumps(found))
 """
 
@@ -253,14 +250,13 @@ def test_pixels_between_client_and_loop():
 
     near = pytest.approx
     assert found["seen"] == [45, 60, 3]
-    assert found["sizes"] == [[1080, 1920], [540, 960], [720, 1280]]
+    assert found["sizes"] == [[1080, 1920], [540, 960], [720, 1280], [396, 704]]
     assert found["left"] == near([0.1, 0.4, 0.2, 0.1], abs=1e-3)  # red, green, blue, alpha, at the plate's size
     assert found["right"] == near([0.5, 0.3, 0.7, 0.5], abs=1e-3)
-    assert found["used"] == {"scale": 0.5, "hint": False, "hint_strength": 0.95}
-    assert found["short"] == "32399 values instead of 32400"
-    assert found["long"] == "32401 values instead of 32400"
+    assert found["below"] == near([0.2, 0.5, 0.3, 0.2], abs=1e-3)
+    assert found["edge"] == near([0.1, 0.2, 0.4, 0.5], abs=1e-3)  # bilinear
 
     assert found["once"] == ["keyed", [True, False], 1]  # first with the whole model on the card, then a group at a time
     assert found["twice"] == ["memory", [True, False], 2]
     assert found["low memory"] == ["memory", [False], 1]
-    assert found["clip"] == ["memory", [False]]
+    assert found["clip"] == ["memory", [False], 1]

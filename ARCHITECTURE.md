@@ -15,7 +15,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | Path | Its one task |
 |---|---|
 | `PROTOCOL.md` | The contract with clients, written for outsiders: where the socket is, the messages, the pixels, the jobs, the refusals, the lock of the card. |
-| `klecks_key/link.py` | The bytes on the socket: how a message is framed, the names of jobs, answers and refusal reasons, `SERVICE_VERSION`. |
+| `klecks_key/link.py` | The bytes on the socket: how a message is framed, the names of jobs, answers and refusal reasons, `SERVICE_VERSION`; what a job for the model says, read and checked once (`Job`, with the defaults). |
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
 | `klecks_key/journal.py` | The service's log file and what limits it. |
@@ -60,7 +60,7 @@ Each block uses only what its arrow points to.
   rest late; the tests of the queue and of the plan, and `--fake` for a client's author, run without CorridorKey
   and without a card.
 - `service.py` knows a keyer only as `Keyer` and imports neither `keeper.py` nor `fake.py`; they import it for
-  the interface, and `link.py` for the refusal reasons. `serve.py`, `service.py` and `keeper.py` write to `journal.py`'s log. `serve.py` alone puts them together.
+  the interface, and `link.py` for the job and the refusal reasons. `serve.py`, `service.py` and `keeper.py` write to `journal.py`'s log. `serve.py` alone puts them together.
 - `render.py` knows no socket and no service: frames come from something with `get`, results go to something
   with `put`. What a client may ask beyond one plain run of the loop is `keeper.py`'s.
 - No model is in this repository. `keeper.py` calls `setup.sh --models` before it loads them, which fetches what is
@@ -100,7 +100,7 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 | Change | Touch |
 |---|---|
 | A new kind of job | Its name in `link.py`; `service.py` (queued or answered at once, when refused); if it needs the model: `Keyer`, `keeper.py` and `fake.py`; `PROTOCOL.md`; a test with the test's own keyer. |
-| A new field of a job | `PROTOCOL.md` with its default; `keeper.py`, where the job is read (`service.py` hands a job on unread); `fake.py` if it can honour it; a test. `render.py` only if the loop itself must act differently. |
+| A new field of a job | `PROTOCOL.md` with its default; `Job` in `link.py`, which reads and checks it; `keeper.py`, which follows it; `fake.py` if it can honour it; a test. `render.py` only if the loop itself must act differently. |
 | A new answer or refusal reason | `link.py`, `PROTOCOL.md`, `SERVICE_VERSION`. |
 | A change of the pixels | `render.py` (the loop) or `keeper.py` (resizing, hints); `LOOP_VERSION`; the difference measured on green screen footage in the PR. |
 | What a window needs, the order of a clip | `plan.py` and its test. |

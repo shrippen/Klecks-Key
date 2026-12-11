@@ -21,7 +21,7 @@ from typing import Protocol
 
 import link
 from journal import log
-from link import Link, Refused
+from link import Job, Link, Refused
 
 READ_AHEAD = 8  # frames of a clip waiting here; the loop has its own queue
 PARK_AFTER_S = 300.0  # without a job: the card's memory goes back, the model waits in RAM
@@ -69,20 +69,20 @@ class Cancelled(Exception):
 
 
 class Keyer(Protocol):
-    """What does the work. `frame` and `clip` raise Refused, or Cancelled when `check` does."""
+    """What does the work; jobs and pixels were checked. `frame` and `clip` raise Refused, or Cancelled when `check` does."""
 
     loaded: bool  # the model is in memory
 
     def load(self, still: Callable[[], None]) -> None:
         """Into memory; asked before a job when it is not `loaded`. `still` goes on telling the client, or raises Cancelled."""
 
-    def frame(self, job: dict, pixels: bytearray) -> tuple[dict, bytes]:
-        """One frame: what was used (for the answer's head) and the key."""
+    def frame(self, job: Job, pixels: bytearray) -> bytes:
+        """The key of one frame."""
 
-    def clip(self, job: dict, frames: Iterator[tuple[dict, bytearray]], clip: "Clip") -> None:
+    def clip(self, job: Job, frames: Iterator[tuple[dict, bytearray]], clip: "Clip") -> None:
         """Takes the clip's frames as they come, hands each key to `clip.give`."""
 
-    def estimate(self, job: dict) -> dict:
+    def estimate(self, job: Job) -> dict:
         """What a clip needs on the card."""
 
     def park(self) -> None:
@@ -97,8 +97,9 @@ class Task:
     """A job a client waits for."""
 
     link: Link
-    job: dict
+    head: dict
     pixels: bytearray
+    job: Job | None = None  # once `head` was read; only of what the model is asked
     cancelled: threading.Event = field(default_factory=threading.Event)
     stopped: str = link.CANCELLED  # the reason its client is told once `cancelled` is set
     asked: float = field(default_factory=time.monotonic)
@@ -107,12 +108,12 @@ class Task:
 
     @property
     def is_clip(self) -> bool:
-        return self.job["ask"] == link.ASK_CLIP
+        return self.head["ask"] == link.ASK_CLIP
 
     def answer(self, status: str, pixels: bytes | memoryview = b"", **more) -> None:
         """A client that is gone has cancelled."""
         try:
-            self.link.send({"id": self.job.get("id"), "status": status, **more}, pixels)
+            self.link.send({"id": self.head.get("id"), "status": status, **more}, pixels)
         except OSError:
             self.hung_up = True
             self.cancelled.set()
@@ -123,15 +124,21 @@ class Task:
 
     def note(self, outcome: str) -> None:
         """Into the log. Of what the client sent only numbers, and the text of a refusal: the rest may be long or private."""
-        asked = self.job.get("ask")
+        asked = self.head.get("ask")
         ask = asked if asked in (link.ASK_FRAME, link.ASK_CLIP) else "request"
-        numbers = [(name, self.job.get(name)) for name in SAID]
+        numbers = [(name, self.head.get(name)) for name in SAID]
         said = [f"{name} {value:g}" for name, value in numbers if isinstance(value, (int, float)) and abs(value) < SAID_LIMIT]
         log.info("%s %s: %s, %.1f s after it was asked", ask, ", ".join(said), outcome, time.monotonic() - self.asked)
 
     def refuse(self, reason: str, text: str) -> None:
         self.note(f"{reason} ({text.rpartition('\n')[2][:REASON_LIMIT]})")
         self.answer(link.REFUSED, reason=reason, text=text)
+
+    def read(self) -> None:
+        """Raises Refused for a wrong question."""
+        self.job = Job.read(self.head)
+        if self.head["ask"] == link.ASK_FRAME:
+            self.job.check(self.pixels, self.job.hint)
 
     def check(self) -> None:
         if self.cancelled.is_set():
@@ -159,7 +166,7 @@ class Task:
             self.end()  # it may have ended while this plate waited
 
     def plates(self) -> Iterator[tuple[dict, bytearray]]:
-        for _ in range(self.job["frames"]):
+        for _ in range(self.job.frames):
             while True:
                 self.check()
                 try:
@@ -167,6 +174,8 @@ class Task:
                     break
                 except queue.Empty:
                     continue
+            head, pixels = message
+            self.job.check(pixels, bool(head.get("hint")))
             yield message
 
 
@@ -190,8 +199,6 @@ def _why(error: Exception) -> tuple[str, str]:
     if isinstance(error, Refused):
         return error.reason, str(error)
     log.error("a job failed", exc_info=error)
-    if isinstance(error, (KeyError, TypeError, ValueError)):
-        return link.BAD, repr(error)
     return link.FAILED, "".join(traceback.format_exception(error)).strip()[-TEXT_LIMIT:]
 
 
@@ -250,7 +257,7 @@ class Service:
             client.close()
 
     def _take(self, task: Task) -> None:
-        ask = task.job.get("ask")
+        ask = task.head.get("ask")
         if ask in (link.ASK_FRAME, link.ASK_CLIP):
             return self._enqueue(task)
         if ask == link.ASK_RELEASE:
@@ -265,10 +272,15 @@ class Service:
 
     def _enqueue(self, task: Task) -> None:
         dropped = []
+        try:
+            task.read()
+            wrong = None
+        except Refused as error:
+            wrong = _why(error)
         with self._turn:
             if self._ending:
                 raise link.Broken("the service ends")  # hung up: the client starts the next one
-            refusal = self._against(task)
+            refusal = wrong or self._against(task)
             if refusal is None:
                 if not task.is_clip:
                     dropped = self._take_out(lambda t: t.link is task.link and not t.is_clip)
@@ -312,7 +324,7 @@ class Service:
         with self._turn:
             self._releasing.append(task)
             refused = self._take_out(lambda _: True)
-            if self._running is not None and task.job.get("stop") and not self._running.cancelled.is_set():
+            if self._running is not None and task.head.get("stop") and not self._running.cancelled.is_set():
                 self._running.stopped = link.HELD
                 self._running.cancelled.set()
         for other in refused:  # each on its own: a client that does not read must not hold up the release
@@ -336,7 +348,7 @@ class Service:
     def _cancel(self, task: Task) -> None:
         """Ends the client's job of that id; one that runs is answered when it has stopped."""
         def meant(other: Task) -> bool:
-            return other.link is task.link and other.job.get("id") == task.job.get("id")
+            return other.link is task.link and other.head.get("id") == task.head.get("id")
 
         with self._turn:
             refused = self._take_out(meant)
@@ -365,6 +377,10 @@ class Service:
 
     def _estimate(self, task: Task) -> None:
         refusal, found = None, {}
+        try:
+            task.read()
+        except Refused as error:
+            return task.refuse(*_why(error))
         with self._turn:
             had = self._card.held
             if not self._may_use():
@@ -424,9 +440,9 @@ class Service:
                 self._keyer.clip(task.job, task.plates(), Clip(task))
                 task.answer(link.DONE)
             else:
-                used, pixels = self._keyer.frame(task.job, task.pixels)
+                key = self._keyer.frame(task.job, task.pixels)
                 task.check()
-                task.answer(link.DONE, pixels, **used)
+                task.answer(link.DONE, key, **task.job.used())
             task.note(HUNG_UP if task.hung_up else "done")
         except Cancelled:
             if task.hung_up:

@@ -107,7 +107,7 @@ error's trace, or what the download of the models said.
 | `dropped` | a newer frame took its place |
 | `cancelled` | by the client |
 | `memory` | does not fit the card |
-| `bad` | the question is wrong |
+| `bad` | the question is wrong: a field missing or out of its range, pixels of another size |
 | `failed` | anything else |
 
 ## The card for oneself

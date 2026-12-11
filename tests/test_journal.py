@@ -63,7 +63,7 @@ def test_nobody_else_reads_it(state):
 KEEPER = """
 class Keeper:
     loaded = True
-    def frame(self, job, pixels): return {}, b"key"
+    def frame(self, job, pixels): return b"key"
     def park(self): pass
 """
 
@@ -75,9 +75,9 @@ def test_the_service_with_a_model_is_quiet_on_stderr(state, tmp_path):
     try:
         client = connect(socket_of(tmp_path))
         client.receive()
-        client.send({"ask": "frame", "id": 5}, b"pixels")
+        client.send({"ask": "frame", "id": 5, "height": 1, "width": 1}, b"pixels")
         assert client.receive()[0]["status"] == "done"
-        until(lambda: "frame id 5: done" in journal.path().read_text())
+        until(lambda: "frame id 5, width 1, height 1: done" in journal.path().read_text())
     finally:
         proc.terminate()
     assert proc.communicate()[1] == b""

@@ -1,9 +1,12 @@
 """The keying service's queue: who gets the card, who is refused, what a hang-up ends (a fake keyer, no card)."""
 
 import fcntl
+import json
+import re
 import socket
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +15,10 @@ import service
 from harness import PATIENCE_S, QUIET_S, Running, answer, head, until
 
 BIG_KEY = 30_000_000
+BIG = {"height": 1024, "width": 1366}  # 8 MB of pixels: more than the socket holds
+PIXEL_BYTES = 6
+ESTIMATE = {"ask": "estimate", "id": 1, "height": 1, "width": 1, "frames": 1, "window": 8}
+USED = {"scale": 1.0, "hint": False, "hint_strength": 0.95}
 
 
 @pytest.fixture
@@ -22,25 +29,25 @@ def running(tmp_path):
     found.listener.close()
 
 
-def ask_frame(client, number, **more):
-    client.send({"ask": "frame", "id": number, **more}, b"pixels")
+def ask_frame(client, number, height=1, width=1, **more):
+    client.send({"ask": "frame", "id": number, "height": height, "width": width, **more}, bytes([number]) * PIXEL_BYTES * height * width)
 
 
 def ask_clip(client, frames, sent=None):
-    client.send({"ask": "clip", "id": 7, "frames": frames, "window": 4})
+    client.send({"ask": "clip", "id": 7, "height": 1, "width": 1, "frames": frames, "window": 4})
     for n in range(frames if sent is None else sent):
-        client.send({"plate": n}, bytes([n]))
+        client.send({"plate": n}, plate(n))
 
 
-def head(client):
-    return client.receive()[0]
+def plate(n: int) -> bytes:
+    return bytes([n]) * PIXEL_BYTES
 
 
 def test_frame_comes_back_with_what_was_used(running):
     running.keyer.loaded = True
     client = running.client()
     ask_frame(client, 3, scale=0.5)
-    assert client.receive() == ({"id": 3, "status": "done", "scale": 0.5}, b"pixels")
+    assert client.receive() == ({"id": 3, "status": "done", **USED, "scale": 0.5}, plate(3))
 
 
 def test_clip_gives_every_frame_while_it_is_sent(running):
@@ -51,7 +58,7 @@ def test_clip_gives_every_frame_while_it_is_sent(running):
     sender.start()
     assert head(client) == {"id": 7, "status": "started", "window": 4}
     for n in range(count):
-        assert client.receive() == ({"id": 7, "status": "frame", "frame": n}, bytes([n]))
+        assert client.receive() == ({"id": 7, "status": "frame", "frame": n}, plate(n))
     assert head(client)["status"] == "done"
     sender.join()
 
@@ -91,7 +98,7 @@ def test_hang_up_ends_a_clip(running):
     gone.close()
 
     client = running.client()
-    ask_clip(client, 0)  # its turn comes only when the clip above is over
+    ask_clip(client, 1, sent=0)  # its turn comes only when the clip above is over
     assert head(client)["status"] == "started"
 
 
@@ -117,7 +124,7 @@ def test_release_empties_the_card_for_the_lock(running):
         time.sleep(QUIET_S)
         ask_frame(client, 3)
         assert head(client)["reason"] == "held"
-        client.send({"ask": "estimate", "id": 4, "window": 8})
+        client.send(ESTIMATE)
         assert head(client)["reason"] == "held"
 
     running.keyer.gate.set()  # the lock is free, as after a crash of its holder
@@ -149,7 +156,7 @@ def take(lock) -> bool:
 
 def test_estimate_and_unknown_question(running):
     client = running.client()
-    client.send({"ask": "estimate", "id": 1, "window": 8})
+    client.send(ESTIMATE)
     assert head(client) == {"id": 1, "status": "done", "need_gb": 1.0, "free_gb": 2.0, "window": 8}
     client.send({"ask": "sing", "id": 2})
     assert head(client)["reason"] == "bad"
@@ -228,10 +235,10 @@ def test_long_load_keeps_telling_and_can_be_stopped(running):
 
 def test_failure_tells_where(running):
     running.keyer.loaded = True
-    running.keyer.frame = lambda job, pixels: {}["a bug"]  # KeyError: taken for a wrong question
+    running.keyer.frame = lambda job, pixels: {}["a bug"]
     client = running.client()
     ask_frame(client, 1)
-    assert head(client)["reason"] == "bad"
+    assert head(client)["reason"] == "failed", "a bug of the service is no wrong question"
     running.keyer.frame = lambda job, pixels: 1 / 0
     ask_frame(client, 2)
     answer = head(client)
@@ -243,10 +250,10 @@ def test_client_that_stops_reading_loses_the_card(running, monkeypatch):
     running.keyer.loaded = True
     monkeypatch.setattr(link, "SEND_WAIT_S", 0.2)
     stuck, client = running.client(), running.client()
-    stuck.send({"ask": "frame", "id": 1}, bytes(8 << 20))  # more than the socket holds; its answer is never read
+    ask_frame(stuck, 1, **BIG)  # its answer is never read
     until(lambda: running.keyer.log)
     ask_frame(client, 2)
-    assert head(client) == {"id": 2, "status": "done", "scale": None}
+    assert head(client) == {"id": 2, "status": "done", **USED}
 
 
 def test_cancel_ends_one_job_and_keeps_the_connection(running):
@@ -274,7 +281,7 @@ def test_cancel_takes_a_waiting_clip_out_of_the_queue(running):
     assert head(client)["reason"] == "cancelled", "said while the other client's job still runs"
     ask_frame(client, 8)
     running.keyer.gate.set()
-    assert head(client) == {"id": 8, "status": "done", "scale": None}, "the clip no longer counts"
+    assert head(client) == {"id": 8, "status": "done", **USED}, "the clip no longer counts"
 
 
 @pytest.mark.parametrize("runs", [True, False])
@@ -300,7 +307,7 @@ def test_release_lets_its_own_clip_end(running):
     assert [head(client)["status"] for _ in range(3)] == ["started", "frame", "frame"]
     client.send({"ask": "release", "id": 9})
     for n in range(2, 5):
-        client.send({"plate": n}, b"p")
+        client.send({"plate": n}, plate(n))
     assert [head(client)["status"] for _ in range(4)] == ["frame"] * 3 + ["done"]
     assert head(client) == {"id": 9, "status": "done"}
 
@@ -410,36 +417,35 @@ def test_key_cut_short_ends_the_connection(running, monkeypatch):
     running.keyer.loaded = True
     monkeypatch.setattr(link, "SEND_WAIT_S", 0.2)
     stuck = running.client()
-    size = 8 << 20
-    stuck.send({"ask": "frame", "id": 1}, bytes(size))
+    ask_frame(stuck, 1, **BIG)
     until(lambda: running.keyer.log)
     time.sleep(0.5)  # the service gives up on the first key
     with pytest.raises(OSError):
-        stuck.send({"ask": "frame", "id": 2}, b"\xff" * size)
+        ask_frame(stuck, 2, **BIG)
         stuck.receive()
 
 
 def test_slow_client_holds_up_nobody(running):
     running.keyer.loaded = True
     slow, client = running.client(), running.client()
-    slow.send({"ask": "frame", "id": 1}, bytes(8 << 20))  # its key is never read
+    ask_frame(slow, 1, **BIG)  # its key is never read
     until(lambda: running.keyer.log)
     ask_frame(slow, 2)
     ask_frame(slow, 3)  # 2 is dropped, which nobody reads either
     time.sleep(0.2)
     began = time.monotonic()
-    client.send({"ask": "estimate", "id": 1, "window": 8})
+    client.send(ESTIMATE)
     assert head(client)["status"] == "done"
     klecks = running.client()
     klecks.send({"ask": "cancel", "id": 1})
-    klecks.send({"ask": "estimate", "id": 2, "window": 8})
+    klecks.send(ESTIMATE)
     assert head(klecks)["status"] == "done"
     assert time.monotonic() - began < 1
 
 
 def test_estimate_does_not_keep_the_card(running):
     client = running.client()
-    client.send({"ask": "estimate", "id": 1, "window": 8})
+    client.send(ESTIMATE)
     assert head(client)["status"] == "done"
     with open(running.lock) as lock:
         assert take(lock), "no model is on the card"
@@ -451,7 +457,7 @@ def test_estimate_that_fails_is_answered(running):
 
     running.keyer.estimate = estimate
     client = running.client()
-    client.send({"ask": "estimate", "id": 1, "window": 8})
+    client.send(ESTIMATE)
     assert head(client)["reason"] == "failed"
 
 
@@ -477,7 +483,7 @@ def test_the_log_tells_how_each_job_went(running, said, caplog):
     running.keyer.frame = frame
     ask_frame(client, 2)
     assert head(client)["reason"] == "failed"
-    assert "frame id 2: failed (RuntimeError: CUDA out of memory), " in said()
+    assert "frame id 2, width 1, height 1: failed (RuntimeError: CUDA out of memory), " in said()
     assert "Traceback" in caplog.text and "pixels" not in said()
 
 
@@ -490,13 +496,13 @@ def test_the_log_tells_of_clients_that_went(running, said):
     ask_frame(second, 2)
     running.wait_waiting(1)
     second.close()
-    until(lambda: "frame id 2: its client hung up before its turn, " in said())
+    until(lambda: "frame id 2, width 1, height 1: its client hung up before its turn, " in said())
 
     running.keyer.frame = None  # the first is in the old one
     first.close()
     running.keyer.gate.set()
-    until(lambda: "frame id 1: " in said().partition("begins")[2])
-    assert "frame id 1: done" not in said()
+    until(lambda: "frame id 1, width 1, height 1: " in said().partition("begins")[2])
+    assert "frame id 1, width 1, height 1: done" not in said()
 
 
 def test_a_message_without_a_job_is_refused(running):
@@ -518,7 +524,7 @@ def test_the_log_says_hung_up_only_of_one_that_did(running, said, monkeypatch):
     monkeypatch.setattr(service.Task, "answer", answer_late)
     ask_frame(client, 1)
     assert answer(client)[0]["status"] == "done"
-    until(lambda: "frame id 1: done, " in said() or "hung up" in said())
+    until(lambda: "frame id 1, width 1, height 1: done, " in said() or "hung up" in said())
     assert "hung up" not in said()
 
 
@@ -527,10 +533,10 @@ def test_the_log_says_hung_up_of_one_that_left_its_key(running, said, ask):
     """A key too big for the socket's buffer: the sending fails when the client closes in the middle of it."""
     key = bytes(BIG_KEY)
     running.keyer.loaded = True
-    running.keyer.frame = lambda job, pixels: ({}, key)
+    running.keyer.frame = lambda job, pixels: key
     running.keyer.clip = lambda job, plates, clip: clip.give(0, key)
     client = running.client()
-    client.send({"ask": ask, "id": 1, "frames": 3})
+    client.send({"ask": ask, "id": 1, "height": 1, "width": 1, "frames": 3, "window": 1}, plate(1) if ask == "frame" else b"")
     assert client._read(1)
     client.close()
     until(lambda: f"{ask} id 1" in said().rpartition("begins")[2])
@@ -543,7 +549,58 @@ def test_a_client_cannot_fill_the_log(running, said):
     for _ in range(900):
         deep = [deep]
     client = running.client()
-    ask_frame(client, "/home/x/secret.mov" * 1000, width=deep, height=10**40, window=True)
-    answer(client)
+    secret = "/home/x/secret.mov" * 1000
+    client.send({"ask": "frame", "id": secret, "width": deep, "height": 10**40, "window": True})
+    assert head(client)["reason"] == "bad"
+    client.send({"ask": "frame", "id": secret, "width": 1, "height": 1, "window": deep}, plate(1))
+    assert answer(client)[0]["status"] == "done"
     until(lambda: "done" in said())
     assert "secret" not in said() and len(said()) < 500, len(said())
+
+
+@pytest.mark.parametrize(("change", "text"), [
+    ({"height": None}, "height is a whole number above 0"),
+    ({"width": 1.5}, "width is a whole number above 0"),
+    ({"frames": 0}, "frames is a whole number above 0"),
+    ({"window": True}, "window is a whole number above 0"),
+    ({"scale": 0}, "scale is above 0 and at most 1"),
+    ({"memory_share": 1.1}, "memory_share is above 0 and at most 1"),
+    ({"hint_strength": -0.1}, "hint_strength is at least 0 and at most 1"),
+    ({"carry_strength": "1"}, "carry_strength is at least 0 and at most 1"),
+    ({"carry_strength": float("nan")}, "carry_strength is at least 0 and at most 1"),
+])  # fmt: skip
+def test_wrong_question_is_refused_before_its_turn(running, change, text):
+    """Not somewhere in the keyer, where it looks like a fault of the service."""
+    client = running.client()
+    for ask in ("clip", "estimate"):
+        client.send({**ESTIMATE, "ask": ask, **change})
+        assert client.receive()[0] == {"id": 1, "status": "refused", "reason": "bad", "text": text}
+    assert not running.keyer.began.is_set()
+
+
+def test_missing_field_is_named(running):
+    client = running.client()
+    client.send({"ask": "clip", "id": 1, "height": 1, "width": 1, "frames": 2})
+    assert head(client)["text"] == "window is missing"
+    client.send({"ask": "frame", "id": 2, "width": 1}, plate(0))
+    assert head(client)["text"] == "height is missing"
+
+
+def test_pixels_of_another_size_are_refused(running):
+    running.keyer.loaded = True
+    client = running.client()
+    ask_frame(client, 1, hint=True)
+    assert head(client) == {"id": 1, "status": "refused", "reason": "bad", "text": "6 bytes of pixels instead of 8"}
+    ask_clip(client, 2, sent=1)
+    client.send({"plate": 1, "hint": True}, plate(1))
+    assert [head(client)["status"] for _ in range(2)] == ["started", "frame"]
+    assert head(client)["text"] == "6 bytes of pixels instead of 8"
+
+
+def test_defaults_are_those_of_the_protocol():
+    """PROTOCOL.md names each field's default in its tables."""
+    text = (Path(service.__file__).parents[1] / "PROTOCOL.md").read_text()
+    said = dict(re.findall(r"^\| `(\w+)` \| ([\d.]+|false) \|", text, re.M))
+    job = link.Job.read({"ask": "frame", "height": 1, "width": 1})
+    assert len(said) == 6
+    assert {name: json.loads(default) for name, default in said.items()} == {name: getattr(job, name) for name in said}
