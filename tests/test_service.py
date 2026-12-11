@@ -1,88 +1,17 @@
 """The keying service's queue: who gets the card, who is refused, what a hang-up ends (a fake keyer, no card)."""
 
 import fcntl
-import os
 import socket
-import subprocess
-import sys
 import threading
 import time
-from pathlib import Path
 
-import numpy as np
 import pytest
 
 import link
 import service
-
-HELLO = {"service": link.SERVICE_VERSION, "loop": 1, "commit": "c"}
-PATIENCE_S = 5
-QUIET_S = 0.3
+from harness import PATIENCE_S, QUIET_S, Running, answer, head, until
 
 BIG_KEY = 30_000_000
-
-
-class FakeKeyer:
-    """Answers a frame with its own pixels; `gate` closed holds the work."""
-
-    def __init__(self):
-        self.gate = threading.Event()
-        self.gate.set()
-        self.began = threading.Event()
-        self.log: list[str] = []
-        self.loaded = False
-
-    def _wait(self, check) -> None:
-        self.loaded = True
-        self.began.set()
-        while not self.gate.wait(0.01):
-            check()
-
-    def load(self, still):
-        self.loaded = True
-
-    def frame(self, job, pixels):
-        self._wait(lambda: None)
-        self.log.append(f"frame {job['id']}")
-        return {"scale": job.get("scale")}, bytes(pixels)
-
-    def clip(self, job, frames, clip):
-        self.loaded = True
-        clip.started(job["window"])
-        for head, pixels in frames:
-            self._wait(clip.check)
-            clip.give(head["plate"], pixels)
-
-    def estimate(self, job):
-        return {"need_gb": 1.0, "free_gb": 2.0, "window": job["window"]}
-
-    def park(self):
-        self.log.append("park")
-
-    def drop(self):
-        self.log.append("drop")
-        self.loaded = False
-
-
-class Running:
-    def __init__(self, path: Path, **times):
-        self.keyer = FakeKeyer()
-        self.path = path
-        self.listener = socket.socket(socket.AF_UNIX)
-        self.listener.bind(str(path))
-        self.listener.listen()
-        self.lock = path.with_name("card.lock")
-        self.service = service.Service(self.keyer, HELLO, service.CardLock(self.lock), **{"quiet": QUIET_S, **times})
-        self.thread = threading.Thread(target=self.service.run, args=(self.listener,), daemon=True)
-        self.thread.start()
-
-    def client(self) -> link.Link:
-        sock = socket.socket(socket.AF_UNIX)
-        sock.settimeout(PATIENCE_S)
-        sock.connect(str(self.path))
-        client = link.Link(sock)
-        assert client.receive()[0] == HELLO
-        return client
 
 
 @pytest.fixture
@@ -105,19 +34,6 @@ def ask_clip(client, frames, sent=None):
 
 def head(client):
     return client.receive()[0]
-
-
-def answer(client):
-    """The next one that is not the notice of a load."""
-    found = head(client)
-    return head(client) if found["status"] == "loading" else found
-
-
-def until(true):
-    end = time.monotonic() + PATIENCE_S
-    while not true():
-        assert time.monotonic() < end, "did not happen"
-        time.sleep(0.01)
 
 
 def test_frame_comes_back_with_what_was_used(running):
@@ -147,7 +63,7 @@ def test_newer_frame_takes_the_place_of_a_waiting_one(running):
     ask_frame(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     ask_frame(other, 9)
-    until(lambda: len(running.service._waiting) == 1)
+    running.wait_waiting(1)
     ask_frame(client, 2)
     ask_frame(client, 3)
     assert head(client) == {"id": 2, "status": "refused", "reason": "dropped", "text": "a newer frame was asked for"}
@@ -186,7 +102,7 @@ def test_release_empties_the_card_for_the_lock(running):
     ask_clip(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     ask_clip(waiting, 1)
-    until(lambda: len(running.service._waiting) == 1)
+    running.wait_waiting(1)
     with open(running.lock) as lock:
         assert not take(lock), "a job runs"
         klecks.send({"ask": "release", "id": 1, "stop": True})
@@ -264,7 +180,7 @@ def test_parked_model_leaves_the_lock(tmp_path):
     running = Running(tmp_path / "s", park_after=0.1)
     client = running.client()
     ask_frame(client, 1)
-    assert answer(client)["status"] == "done"
+    assert answer(client)[0]["status"] == "done"
     with open(running.lock) as lock:
         assert not take(lock), "the model is on the card"
         until(lambda: take(lock))
@@ -283,7 +199,7 @@ def test_end_stops_an_idle_service_only(running):
 
     running.keyer.gate.set()
     assert head(other)["status"] == "done"
-    until(lambda: running.service._running is None)
+    running.wait_idle()
     client.send({"ask": "end", "id": 3})
     assert head(client) == {"id": 3, "status": "done"}
     running.thread.join(PATIENCE_S)
@@ -305,7 +221,7 @@ def test_long_load_keeps_telling_and_can_be_stopped(running):
     ticks.release()
     assert [head(client)["status"] for _ in range(2)] == ["loading", "loading"]
     client.send({"ask": "cancel", "id": 1})
-    until(lambda: running.service._running.cancelled.is_set())
+    running.wait_cancelled()
     ticks.release()
     assert head(client)["reason"] == "cancelled"
 
@@ -371,10 +287,9 @@ def test_hang_up_is_seen_behind_waiting_plates(running, runs):
         ask_frame(other, 1)
         assert running.keyer.began.wait(PATIENCE_S)
     ask_clip(gone, 3 * service.READ_AHEAD)
-    jobs = lambda: (running.service._running, *running.service._waiting)  # noqa: E731
-    until(lambda: any(task is not None and task.frames.full() for task in jobs()))
+    running.wait_clip_backed_up()
     gone.close()
-    until(lambda: not any(task is not None and task.is_clip for task in jobs()))
+    running.wait_no_clip()
 
 
 def test_release_lets_its_own_clip_end(running):
@@ -398,13 +313,13 @@ def test_release_given_up_frees_the_service(running, hangs_up):
     ask_frame(keying, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     klecks.send({"ask": "release", "id": 2})
-    until(lambda: running.service._releasing)
+    running.wait_releasing()
     if hangs_up:
         klecks.close()
     else:
         klecks.send({"ask": "cancel", "id": 2})
         assert head(klecks)["reason"] == "cancelled"
-    until(lambda: not running.service._releasing)
+    running.wait_releasing(False)
     ask_frame(client, 3)
     running.keyer.gate.set()
     assert head(client)["status"] == "done"
@@ -419,9 +334,9 @@ def test_stopped_by_a_release_that_is_given_up(running):
     ask_clip(keying, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     klecks.send({"ask": "release", "id": 1, "stop": True})
-    until(lambda: running.service._releasing)
+    running.wait_releasing()
     klecks.close()
-    until(lambda: not running.service._releasing)
+    running.wait_releasing(False)
     running.keyer.gate.set()
     assert head(keying)["reason"] == "held"
 
@@ -434,9 +349,9 @@ def test_own_cancel_stays_the_reason(running):
     ask_frame(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     client.send({"ask": "cancel", "id": 1})
-    until(lambda: running.service._running.cancelled.is_set())
+    running.wait_cancelled()
     klecks.send({"ask": "release", "id": 2, "stop": True})
-    until(lambda: running.service._releasing)
+    running.wait_releasing()
     running.keyer.gate.set()
     assert head(client)["reason"] == "cancelled"
 
@@ -448,7 +363,7 @@ def test_cancelled_frame_gives_no_key(running):
     ask_frame(client, 1)
     assert running.keyer.began.wait(PATIENCE_S)
     client.send({"ask": "cancel", "id": 1})
-    until(lambda: running.service._running.cancelled.is_set())
+    running.wait_cancelled()
     running.keyer.gate.set()
     assert head(client)["reason"] == "cancelled"
 
@@ -459,11 +374,11 @@ def test_ended_clip_keeps_no_plates(running):
     client = running.client()
     ask_clip(client, 6)
     assert running.keyer.began.wait(PATIENCE_S)
-    until(lambda: running.service._running.frames.qsize() == 5)
-    task = running.service._running
+    running.wait_plates(5)
+    task = running.running_job()
     client.send({"ask": "cancel", "id": 7})
     assert [head(client)["status"] for _ in range(2)] == ["started", "refused"]
-    until(lambda: running.service._running is None)
+    running.wait_idle()
     assert task.frames.empty()
 
 
@@ -473,8 +388,8 @@ def test_ended_clip_keeps_no_plate_that_waited(running):
     running.keyer.gate.clear()
     client, klecks = running.client(), running.client()
     ask_clip(client, 3 * service.READ_AHEAD)
-    until(lambda: running.service._running is not None and running.service._running.frames.full())
-    task = running.service._running
+    running.wait_plates_full()
+    task = running.running_job()
     klecks.send({"ask": "release", "id": 1, "stop": True})
     assert head(klecks)["status"] == "done"
     client.send({"ask": "sing", "id": 9})  # answered once all plates are read
@@ -552,7 +467,7 @@ def test_the_log_tells_how_each_job_went(running, said, caplog):
     """A line when a job begins, as the service may die in it, and one with its outcome; the trace of a failure."""
     client = running.client()
     ask_frame(client, 1, height=4, width=6, scale=0.5)
-    assert answer(client)["status"] == "done"
+    assert answer(client)[0]["status"] == "done"
     until(lambda: "frame id 1, width 6, height 4, scale 0.5: done, " in said())
     assert "frame id 1, width 6, height 4, scale 0.5: begins" in said()
 
@@ -573,7 +488,7 @@ def test_the_log_tells_of_clients_that_went(running, said):
     ask_frame(first, 1)
     until(running.keyer.began.is_set)
     ask_frame(second, 2)
-    until(lambda: len(running.service._waiting) == 1)
+    running.wait_waiting(1)
     second.close()
     until(lambda: "frame id 2: its client hung up before its turn, " in said())
 
@@ -602,7 +517,7 @@ def test_the_log_says_hung_up_only_of_one_that_did(running, said, monkeypatch):
 
     monkeypatch.setattr(service.Task, "answer", answer_late)
     ask_frame(client, 1)
-    assert answer(client)["status"] == "done"
+    assert answer(client)[0]["status"] == "done"
     until(lambda: "frame id 1: done, " in said() or "hung up" in said())
     assert "hung up" not in said()
 
@@ -632,52 +547,3 @@ def test_a_client_cannot_fill_the_log(running, said):
     answer(client)
     until(lambda: "done" in said())
     assert "secret" not in said() and len(said()) < 500, len(said())
-
-
-SERVE = Path(service.__file__).with_name("serve.py")
-
-
-def start(tmp_path, *words, **how):
-    env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
-    return subprocess.Popen([sys.executable, SERVE, *words], env=env, **how)
-
-
-def connect(tmp_path):
-    path = tmp_path / "klecks-key" / "key.sock"
-    until(path.exists)
-    sock = socket.socket(socket.AF_UNIX)
-    sock.settimeout(PATIENCE_S)
-    sock.connect(str(path))
-    return link.Link(sock)
-
-
-def test_service_as_a_process(tmp_path):
-    """A client that finds the socket must not be turned away while torch is imported; the example of PROTOCOL.md works."""
-    proc = start(tmp_path, "--fake")
-    path = tmp_path / "klecks-key" / "key.sock"
-    until(path.exists)
-    sock = socket.socket(socket.AF_UNIX)
-    sock.settimeout(PATIENCE_S)
-    try:
-        sock.connect(str(path))
-        client = link.Link(sock)
-        assert head(client)["service"] == link.SERVICE_VERSION
-
-        second = start(tmp_path, "--fake")
-        assert second.wait(PATIENCE_S) == 0, "a second service must leave"
-        plate = np.full((4, 6, 3), (0.1, 0.9, 0.1), np.float16)
-        client.send({"ask": "frame", "id": 1, "height": 4, "width": 6}, plate.tobytes())
-        answer, key = client.receive()
-        assert answer == {"id": 1, "status": "done", "scale": 1.0, "hint": False, "hint_strength": 0.95}
-        assert np.frombuffer(key, np.float32).reshape(4, 6, 4)[..., 3].max() == 0
-
-        example = [sys.executable, SERVE.with_name("example.py")]
-        done = subprocess.run(example, env=os.environ | {"XDG_RUNTIME_DIR": str(tmp_path)}, capture_output=True, text=True)
-        assert done.stdout == "alpha on the subject 1.00, on the screen 0.00\n", done.stderr
-
-        proc.terminate()
-        proc.wait(PATIENCE_S)
-        assert not path.exists(), "an end from outside must clean up, too; a download would go on alone"
-    finally:
-        proc.terminate()
-        proc.wait()

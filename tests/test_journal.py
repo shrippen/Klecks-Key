@@ -5,7 +5,7 @@ import subprocess
 
 import journal
 import pytest
-from test_service import PATIENCE_S, connect, start, until
+from harness import PATIENCE_S, connect, socket_of, start, until
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def test_the_service_with_a_model_is_quiet_on_stderr(state, tmp_path):
     (tmp_path / "keeper.py").write_text(KEEPER)  # found first, as the installation is
     proc = start(tmp_path, stderr=subprocess.PIPE)
     try:
-        client = connect(tmp_path)
+        client = connect(socket_of(tmp_path))
         client.receive()
         client.send({"ask": "frame", "id": 5}, b"pixels")
         assert client.receive()[0]["status"] == "done"
