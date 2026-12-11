@@ -23,7 +23,7 @@ def test_service_as_a_process(tmp_path):
         plate = np.full((4, 6, 3), (0.1, 0.9, 0.1), np.float16)
         client.send({"ask": "frame", "id": 1, "height": 4, "width": 6}, plate.tobytes())
         answer, key = client.receive()
-        assert answer == {"id": 1, "status": "done", "scale": 1.0, "hint": False, "hint_strength": 0.95}
+        assert answer == {"id": 1, "status": "done", "hint": False, "hint_strength": 0.95}
         assert np.frombuffer(key, np.float32).reshape(4, 6, 4)[..., 3].max() == 0
 
         example = [sys.executable, SERVE.with_name("example.py")]

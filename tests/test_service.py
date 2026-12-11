@@ -18,7 +18,7 @@ BIG_KEY = 30_000_000
 BIG = {"height": 1024, "width": 1366}  # 8 MB of pixels: more than the socket holds
 PIXEL_BYTES = 6
 ESTIMATE = {"ask": "estimate", "id": 1, "height": 1, "width": 1, "frames": 1, "window": 8}
-USED = {"scale": 1.0, "hint": False, "hint_strength": 0.95}
+USED = {"hint": False, "hint_strength": 0.95}
 
 
 @pytest.fixture
@@ -46,8 +46,8 @@ def plate(n: int) -> bytes:
 def test_frame_comes_back_with_what_was_used(running):
     running.keyer.loaded = True
     client = running.client()
-    ask_frame(client, 3, scale=0.5)
-    assert client.receive() == ({"id": 3, "status": "done", **USED, "scale": 0.5}, plate(3))
+    ask_frame(client, 3, hint_strength=0.5)
+    assert client.receive() == ({"id": 3, "status": "done", **USED, "hint_strength": 0.5}, plate(3))
 
 
 def test_clip_gives_every_frame_while_it_is_sent(running):
@@ -156,8 +156,9 @@ def take(lock) -> bool:
 
 def test_estimate_and_unknown_question(running):
     client = running.client()
-    client.send(ESTIMATE)
-    assert head(client) == {"id": 1, "status": "done", "need_gb": 1.0, "free_gb": 2.0, "window": 8}
+    for ask in (ESTIMATE, {**ESTIMATE, "scale": 1.0}):  # an older Klecks still sends that scale
+        client.send(ask)
+        assert head(client) == {"id": 1, "status": "done", "need_gb": 1.0, "free_gb": 2.0, "window": 8}
     client.send({"ask": "sing", "id": 2})
     assert head(client)["reason"] == "bad"
 
@@ -480,10 +481,10 @@ def said(caplog, monkeypatch):
 def test_the_log_tells_how_each_job_went(running, said, caplog):
     """A line when a job begins, as the service may die in it, and one with its outcome; the trace of a failure."""
     client = running.client()
-    ask_frame(client, 1, height=4, width=6, scale=0.5)
+    ask_frame(client, 1, height=4, width=6)
     assert answer(client)[0]["status"] == "done"
-    until(lambda: "frame id 1, width 6, height 4, scale 0.5: done, " in said())
-    assert "frame id 1, width 6, height 4, scale 0.5: begins" in said()
+    until(lambda: "frame id 1, width 6, height 4: done, " in said())
+    assert "frame id 1, width 6, height 4: begins" in said()
 
     def frame(job, pixels):
         raise RuntimeError("CUDA out of memory")
@@ -572,7 +573,7 @@ def test_a_client_cannot_fill_the_log(running, said):
     ({"width": 1.5}, "width is a whole number above 0"),
     ({"frames": 0}, "frames is a whole number above 0"),
     ({"window": True}, "window is a whole number above 0"),
-    ({"scale": 0}, "scale is above 0 and at most 1"),
+    ({"scale": 0.5}, "scale is gone: the model works at the plate's size, so send a smaller plate"),
     ({"memory_share": 1.1}, "memory_share is above 0 and at most 1"),
     ({"hint_strength": -0.1}, "hint_strength is at least 0 and at most 1"),
     ({"carry_strength": "1"}, "carry_strength is at least 0 and at most 1"),
@@ -611,5 +612,5 @@ def test_defaults_are_those_of_the_protocol():
     text = (Path(service.__file__).parents[1] / "PROTOCOL.md").read_text()
     said = dict(re.findall(r"^\| `(\w+)` \| ([\d.]+|false) \|", text, re.M))
     job = link.Job.read({"ask": "frame", "height": 1, "width": 1})
-    assert len(said) == 6
+    assert len(said) == 5
     assert {name: json.loads(default) for name, default in said.items()} == {name: getattr(job, name) for name in said}

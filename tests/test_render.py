@@ -79,13 +79,12 @@ def test_an_empty_matte_is_not_carried_on():
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {"nobody": [-1.0] * 8, "someone": [0.95] * 4 + [0.0] * 4}
 
 
-# A finished frame from CorridorKey's render to the client's key, enlarged: the same bits as with the channels copied in order.
+# A finished frame from CorridorKey's render to the client's key: the same bits, red first.
 ORDER_SCRIPT = """
 import json
 from types import SimpleNamespace
 import numpy as np
 import torch
-import torch.nn.functional as F
 import keeper, render
 
 render.DEVICE = "cpu"
@@ -95,19 +94,17 @@ render._render_predictions_exr_torch = lambda *_: {"fg": colour, "alpha": alpha}
 keys = []
 job = {"frames": 1, "height": 180, "width": 320, "window": 2, "stride": 1}
 model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=lambda view, baton: view)
-loop = render.Loop(job, model, None, keeper.Keys((271, 480), lambda frame, key: keys.append(np.frombuffer(key, np.float32))))
+loop = render.Loop(job, model, None, keeper.Keys(lambda frame, key: keys.append(np.frombuffer(key, np.float32))))
 loop.use = lambda group: None
 loop.refine([(0, np.zeros((2, 8, 8), np.float16), torch.zeros(3, 8, 8))])
 
 key = np.concatenate([colour[0][..., [2, 1, 0]], alpha[0]], axis=2)
-want = F.interpolate(torch.from_numpy(key).permute(2, 0, 1)[None], size=(271, 480), mode="bilinear", align_corners=False)
-print(json.dumps(float(np.abs(keys[0] - want[0].permute(1, 2, 0).numpy().ravel()).max())))
+print(json.dumps(float(np.abs(keys[0] - key.ravel()).max())))
 """
 
 
 @needs_install
-def test_enlarged_key_keeps_its_bits():
-    """The resizing rounds by how the picture lies in memory; a reversed view instead of a copy came out different."""
+def test_finished_key_keeps_its_bits():
     done = python("-c", ORDER_SCRIPT)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == 0.0

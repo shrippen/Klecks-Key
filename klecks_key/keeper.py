@@ -1,13 +1,12 @@
 """The loaded CorridorKey 2.0 model of the keying service: single frames and clips through `render.py`'s loop.
 
-    plate ─► internal resolution ─► loop ─► alpha and foreground ─► the plate's size
+    plate ─► loop ─► alpha and foreground, at the plate's size
 
 A single frame is a clip of one. For it the whole model stays on the card when that fits, so the next one is quick;
 a clip changes the model's groups per cycle, as `render.py` does.
 """
 
 import gc
-import math
 import os
 import signal
 import subprocess
@@ -17,7 +16,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 import link
 import plan
@@ -31,15 +29,13 @@ INSTALL_ENV = "CORRIDORKEY_DIR"
 PLATE = np.float16
 SETUP = Path(__file__).resolve().parents[1] / "setup.sh"
 STILL_S = 10.0  # how often a client hears that the models still come
-ROUNDING = 1e-6  # 720 x 0.55 is 396, not 397
 
 
 class ServedLoop(render.Loop):
     """The loop with what a client may ask beyond one plain run: a hint on any frame, both strengths, and an end."""
 
     def __init__(self, job: Job, window: int, model, frames, results, clip: Clip | None, resident: bool):
-        height, width = _inner(job)
-        run = {"frames": job.frames, "height": height, "width": width, "window": window, "stride": plan.stride_of(window)}
+        run = {"frames": job.frames, "height": job.height, "width": job.width, "window": window, "stride": plan.stride_of(window)}
         super().__init__(run, model, frames, results)
         self._clip = clip
         self._resident = resident
@@ -78,55 +74,40 @@ class ServedLoop(render.Loop):
 
 
 class Plates:
-    """The loop's queue of frames: shrinks what the client sends and keeps its hints where the loop finds them."""
+    """The loop's queue of frames: turns what the client sends into pictures and keeps its hints where the loop finds them."""
 
     def __init__(self, frames: Iterator[tuple[dict, bytearray]], job: Job):
         self._frames = frames
-        self._full = (job.height, job.width)
-        self._size = _inner(job)
+        self._size = (job.height, job.width)
         self._next = 0
         self.loop: ServedLoop | None = None
 
     def get(self) -> np.ndarray:
         _, pixels = next(self._frames)
-        height, width = self._full
+        height, width = self._size
         plate_size = height * width * RGB
         values = np.frombuffer(pixels, PLATE)
         hint = values[plate_size:]
         if hint.size and hint.max() >= render.EMPTY_MATTE:  # one that shows nobody is none, as in `render.carry_on`
-            hint = _resized(hint.reshape(height, width, 1), self._size, "area").clip(0.0, 1.0)
+            hint = hint.reshape(height, width).clip(0.0, 1.0)
             left, right, top, bottom = plan.pads(*self._size)
-            padded = np.pad(hint[..., 0], ((top, bottom), (left, right)))
+            padded = np.pad(hint, ((top, bottom), (left, right)))
             self.loop.given[self._next] = torch.from_numpy(padded[None]).to(torch.bfloat16)
         self._next += 1
-        return _resized(values[:plate_size].reshape(height, width, RGB), self._size, "area").astype(PLATE)
+        return values[:plate_size].reshape(height, width, RGB)
 
 
 class Keys:
-    """The loop's queue of results: a frame's foreground and alpha together, at the plate's size, to `give`."""
+    """The loop's queue of results: a frame's foreground and alpha together, to `give`."""
 
-    def __init__(self, full: tuple[int, int], give):
-        self._full = full
+    def __init__(self, give):
         self._give = give
 
     def put(self, item: tuple[int, np.ndarray, np.ndarray]) -> None:
         frame, foreground, alpha = item
         key = np.concatenate([foreground, alpha], axis=2)
-        key = np.ascontiguousarray(_resized(key, self._full, "bilinear"), np.float32)
+        key = np.ascontiguousarray(key, np.float32)
         self._give(frame, memoryview(key).cast("B"))
-
-
-def _resized(image: np.ndarray, size: tuple[int, int], mode: str) -> np.ndarray:
-    if image.shape[:2] == size:
-        return image
-    flat = torch.from_numpy(image.astype(np.float32)).permute(2, 0, 1)[None]
-    edges = {} if mode == "area" else {"align_corners": False}
-    return F.interpolate(flat, size=size, mode=mode, **edges)[0].permute(1, 2, 0).numpy()
-
-
-def _inner(job: Job) -> tuple[int, int]:
-    """Height and width the model works at: the plate's times `scale`, rounded up."""
-    return tuple(math.ceil(side * job.scale - ROUNDING) for side in (job.height, job.width))
 
 
 def fetch_models(still: Callable[[], None]) -> None:
@@ -175,7 +156,7 @@ class Keeper:
 
     def frame(self, job: Job, pixels: bytearray) -> bytes:
         answer: list = []
-        resident = not job.low_memory and plan.frame_need_gb(*_inner(job)) <= self._budget_gb(job)
+        resident = not job.low_memory and plan.frame_need_gb(job.height, job.width) <= self._budget_gb(job)
         for whole in (True, False) if resident else (False,):
             try:
                 self._run(job, 1, iter([({}, pixels)]), lambda _, key: answer.append(key), None, whole)
@@ -196,7 +177,7 @@ class Keeper:
             raise link.Refused(link.MEMORY, "the card has no room for this clip") from error
 
     def estimate(self, job: Job) -> dict:
-        need = plan.need_gb(*_inner(job), job.frames, job.window)
+        need = plan.need_gb(job.height, job.width, job.frames, job.window)
         return {"need_gb": need, "free_gb": self._budget_gb(job), "window": self._largest(job)}
 
     def park(self) -> None:
@@ -214,7 +195,7 @@ class Keeper:
 
     def _run(self, job: Job, window: int, frames, give, clip: Clip | None, resident: bool) -> None:
         plates = Plates(frames, job)
-        loop = ServedLoop(job, window, self._model, plates, Keys((job.height, job.width), give), clip, resident)
+        loop = ServedLoop(job, window, self._model, plates, Keys(give), clip, resident)
         plates.loop = loop
         try:
             with torch.no_grad():
@@ -229,4 +210,4 @@ class Keeper:
         return min(free + own, job.memory_share * total) / plan.GIB
 
     def _largest(self, job: Job) -> int:
-        return plan.largest_window(self._budget_gb(job), *_inner(job), job.frames)
+        return plan.largest_window(self._budget_gb(job), job.height, job.width, job.frames)

@@ -104,11 +104,6 @@ def test_frame_is_keyed_and_the_next_is_quick(client):
     print(f"a frame with the model loaded: {time.monotonic() - begin:.2f} s")
 
 
-def test_half_resolution_keeps_the_plates_size(client):
-    key = frame(client, plates()[0], scale=0.5)
-    assert key[256, 180, 3] > 0.95 and key[30, 30, 3] < 0.05
-
-
 def test_hint_counts(client):
     """Two discs; the hint names only the left one."""
     rows, columns = np.mgrid[:SIZE, :SIZE]
@@ -200,7 +195,7 @@ def _held(pid: int) -> int:
 def test_no_state_between_jobs(client):
     pictures = plates()
     first = clip(client, pictures)
-    frame(client, pictures[5], scale=0.5)
+    frame(client, pictures[5][::2, ::2])
     second = clip(client, pictures)
     worst = max(np.abs(a - b).max() for a, b in zip(first, second))
     print(f"the same clip twice with a frame between: {worst:.4f}")

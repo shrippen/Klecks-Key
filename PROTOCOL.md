@@ -40,7 +40,8 @@ Top row first, channels interleaved, no padding, little endian.
 | Hint | float16 | 1, 0 to 1, the subject is 1; follows the plate directly |
 | Key | float32 | R G B A: linear foreground, not premultiplied, not despilled; alpha 0 to 1 |
 
-A key has the plate's size, whatever `scale` is.
+The model works at the plate's size, and the key has it too. For a smaller one, send a smaller plate:
+`scale`, a field of earlier services, is refused (`bad`) unless it is 1.
 
 ## Jobs
 
@@ -53,11 +54,10 @@ Every question has an `id` of the client's choice, which its answers repeat. One
 | `height`, `width` | | of the plate, 1 or more |
 | `hint` | false | a hint follows the plate |
 | `hint_strength` | 0.95 | 0 to 1 |
-| `scale` | 1.0 | the model's resolution, as a share of the plate's: above 0, at most 1 |
 | `memory_share` | 1.0 | at most this share of the card: above 0, at most 1 |
 | `low_memory` | false | never the whole model on the card; slower |
 
-Answer: `done` with `scale`, `hint`, `hint_strength` as used, and the key. A newer `frame` of the same connection takes the
+Answer: `done` with `hint`, `hint_strength` as used, and the key. A newer `frame` of the same connection takes the
 place of one that has not begun (`dropped`). `hint` is true as well for one that shows
 nobody. While a clip waits or runs, a `frame` is refused (`busy`).
 
@@ -75,7 +75,7 @@ that fits the card, before any key; `frame` with `frame: n` and the key, in orde
 carried over, that one counts. A hint below 0.05 everywhere shows nobody and counts as no hint,
 also for `frame`. From a reference frame in the middle, key twice: on from it, and back from it with the frames reversed.
 
-**`estimate`**: `height`, `width`, `frames`, `window`, `scale`, `memory_share`. Answer: `done` with `need_gb`, `free_gb`
+**`estimate`**: `height`, `width`, `frames`, `window`, `memory_share`. Answer: `done` with `need_gb`, `free_gb`
 (GiB; what the service itself occupies counts as free) and the largest `window` that fits now, 0 when none does.
 
 **`cancel`**: `id` of a job of this connection, which then ends as refused (`cancelled`). No answer of its own. It is read

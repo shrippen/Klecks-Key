@@ -174,7 +174,7 @@ import keeper, link, render
 
 render.DEVICE = "cpu"
 found = {}
-job = link.Job(90, 120, window=2, scale=0.5)
+job = link.Job(90, 120, window=2)
 plate = np.empty((90, 120, 3), np.float16)
 plate[:, :60] = 0.1, 0.4, 0.2
 plate[:, 60:] = 0.5, 0.3, 0.7
@@ -204,8 +204,6 @@ key = served(Echo).frame(job, bytearray(plate.tobytes()))
 key = np.frombuffer(key, np.float32).reshape(90, 120, 4)
 found["left"], found["right"], found["below"] = (key[at].tolist() for at in ((20, 10), (20, 110), (80, 10)))
 found["edge"] = key[20, 58:62, 0].tolist()
-sizes = ((1080, 1), (1080, 0.5), (1080, 2 / 3), (720, 0.55))
-found["sizes"] = [keeper._inner(link.Job(height, height * 16 // 9, scale=scale)) for height, scale in sizes]
 
 def full(times):
     '''A loop for which the card is full the first `times` times, and which tries had the whole model on the card.'''
@@ -249,12 +247,11 @@ def test_pixels_between_client_and_loop():
     found = json.loads(done.stdout.strip().splitlines()[-1])
 
     near = pytest.approx
-    assert found["seen"] == [45, 60, 3]
-    assert found["sizes"] == [[1080, 1920], [540, 960], [720, 1280], [396, 704]]
-    assert found["left"] == near([0.1, 0.4, 0.2, 0.1], abs=1e-3)  # red, green, blue, alpha, at the plate's size
+    assert found["seen"] == [90, 120, 3]
+    assert found["left"] == near([0.1, 0.4, 0.2, 0.1], abs=1e-3)  # red, green, blue, alpha
     assert found["right"] == near([0.5, 0.3, 0.7, 0.5], abs=1e-3)
     assert found["below"] == near([0.2, 0.5, 0.3, 0.2], abs=1e-3)
-    assert found["edge"] == near([0.1, 0.2, 0.4, 0.5], abs=1e-3)  # bilinear
+    assert found["edge"] == near([0.1, 0.1, 0.5, 0.5], abs=1e-3)
 
     assert found["once"] == ["keyed", [True, False], 1]  # first with the whole model on the card, then a group at a time
     assert found["twice"] == ["memory", [True, False], 2]

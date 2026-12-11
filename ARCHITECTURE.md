@@ -19,7 +19,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
 | `klecks_key/journal.py` | The service's log file and what limits it. |
-| `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (the model's resolution and back, a hint on any frame, what fits the card). |
+| `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (a hint on any frame, what fits the card). |
 | `klecks_key/render.py` | The loop over one job: frames in, window by window through the model's groups, each finished frame out at once. |
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
 | `klecks_key/fake.py`, `example.py` | For writing a client: a keyer without model or card (`serve.py --fake`), and a whole client in 30 lines. |
@@ -91,7 +91,7 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
   answer or refusal reason. Clients stop at a version they do not know, so it does not rise for a field with a
   default that keeps the old result, nor for a job an old client never asks.
 - `LOOP_VERSION` (`plan.py`) rises when the same clip would come out different, whatever the cause: the loop, the
-  resizing or the hints in `keeper.py`, another CorridorKey commit or other weights.
+  hints in `keeper.py`, another CorridorKey commit or other weights.
 - CorridorKey's commit and the weights' stand in `setup.sh`, the packages in `setup/constraints.txt`. The hello
   reports the commit the installation really has.
 
@@ -102,7 +102,7 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 | A new kind of job | Its name in `link.py`; `service.py` (queued or answered at once, when refused); if it needs the model: `Keyer`, `keeper.py` and `fake.py`; `PROTOCOL.md`; a test with the test's own keyer. |
 | A new field of a job | `PROTOCOL.md` with its default; `Job` in `link.py`, which reads and checks it; `keeper.py`, which follows it; `fake.py` if it can honour it; a test. `render.py` only if the loop itself must act differently. |
 | A new answer or refusal reason | `link.py`, `PROTOCOL.md`, `SERVICE_VERSION`. |
-| A change of the pixels | `render.py` (the loop) or `keeper.py` (resizing, hints); `LOOP_VERSION`; the difference measured on green screen footage in the PR. |
+| A change of the pixels | `render.py` (the loop) or `keeper.py` (hints); `LOOP_VERSION`; the difference measured on green screen footage in the PR. |
 | What a window needs, the order of a clip | `plan.py` and its test. |
 | Who gets the card when, idle times | `service.py`; the times a client relies on also in `PROTOCOL.md`. |
 | A new CorridorKey version | Commit and weights in `setup.sh`, `setup/constraints.txt`, whether `setup/autocast.patch` still fits or is needed; the private functions `render.py` borrows; the memory table in `plan.py` (copied from CorridorKey's); `LOOP_VERSION`; `NOTICE.md` if what is derived changes. |

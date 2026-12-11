@@ -57,7 +57,7 @@ class CardLock:
 
 
 TEXT_LIMIT = 2000  # characters of a failure's trace that go to the client: its end
-SAID = ("id", "width", "height", "frames", "window", "scale")  # what the log says of a job, if it is a number
+SAID = ("id", "width", "height", "frames", "window")  # what the log says of a job, if it is a number
 SAID_LIMIT = 1_000_000  # no number of a job is above it
 REASON_LIMIT = 200  # characters
 HELD_TEXT = "the card is kept for another program"
