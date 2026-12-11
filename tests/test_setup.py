@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,8 +15,12 @@ PATCHED = CODE.replace("two = 2", "two = 22")
 IN_PLACE = "everything is in place"
 WEIGHTS = "f00d"
 
-# Stands for the installation's Python: the packages it "has" are in a file beside it.
+# Stands for the installation's Python: the packages it "has" are in a file beside it, the broken ones in another.
 PYTHON = """#!/usr/bin/env bash
+if [ "$1" = -c ] && [ $# -eq 2 ]; then
+    cat "$(dirname "$0")/broken" 2>/dev/null
+    exit 0
+fi
 if [ "$1" = -c ]; then
     exec python3 - "$3" "$(dirname "$0")/packages" <<'END'
 import sys
@@ -187,25 +192,53 @@ def test_room_for_what_is_missing_only(place):
     assert "1 GB free, 2 GB are needed" in _setup(place, "--models", command=command).stderr
 
 
-def test_a_cut_off_install_of_packages_begins_anew(place):
-    """Killed while packages were copied, one may look complete; only the mark knows."""
-    venv = place / "ck/.venv"
-    (place / "ck/.klecks-key-unfinished").touch()
-    assert "unfinished" in _setup(place, "--check").stderr
+def _uv(place: Path, script: str) -> tuple:
+    """The command that runs setup.sh with a made-up uv, which first notes how it was called in `asked`."""
+    tool = place / "tools/uv"
+    tool.parent.mkdir(exist_ok=True)
+    tool.write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\n{script}\n')
+    tool.chmod(0o755)
+    return ("env", f"PATH={tool.parent}:{os.environ['PATH']}", "./setup.sh")
 
-    tools = place / "tools"
-    tools.mkdir()
-    (tools / "uv").write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\n[ "$1" = venv ] && mkdir -p {venv}/bin && cp -p {place}/python {place}/packages {venv}/bin\nexit 0\n')
-    (tools / "uv").chmod(0o755)
-    for name in ("python", "packages"):
-        shutil.copy(venv / "bin" / name, place / name)
-    (venv / "half").touch()
-    done = _setup(place, command=("env", f"PATH={tools}:{os.environ['PATH']}", "./setup.sh"))
+
+def _dist(site: Path, name: str, *files: str) -> Path:
+    folder = site / f"{name}.dist-info"
+    folder.mkdir(parents=True)
+    (folder / "METADATA").write_text(f"Name: {name.split('-')[0]}\nVersion: {name.split('-')[1]}\n")
+    for file in files:
+        (folder / file).touch()
+    return folder
+
+
+def test_a_package_cut_off_is_put_in_again(place):
+    """INSTALLER and RECORD are written last: without them a package looks complete and is not."""
+    venv = place / "ck/.venv"
+    shutil.rmtree(venv)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    whole = _dist(site, "torch-2.0", "INSTALLER", "RECORD")
+    _dist(site, "utils3d-1.0", "INSTALLER", "RECORD")
+    half = _dist(site, "timm-1.0", "RECORD")
+    (site / "mine").touch()
+    assert "missing: timm==1.0," in _setup(place, "--check").stderr
+
+    done = _setup(place, command=_uv(place, f'[ "$2" = install ] && mkdir -p {half} && cp {whole}/* {half} && printf "Name: timm\\nVersion: 1.0\\n" > {half}/METADATA || true'))
 
     assert done.returncode == 0, done.stderr
-    assert not (venv / "half").exists()
     assert "klecks-key: step packages\n" in done.stdout
+    assert (site / "mine").exists()
     assert IN_PLACE in _setup(place, "--check").stdout
+
+
+def test_packages_that_cannot_be_loaded_cost_nothing(place):
+    """No network, twice: what was there stays."""
+    (place / "repo/setup/constraints.txt").write_text("torch==2.0\ntimm==1.1\n")
+    (place / "ck/.venv/mine").touch()
+    command = _uv(place, "exit 1")
+
+    for _ in range(2):
+        assert _setup(place, command=command).returncode == 1
+    assert (place / "ck/.venv/mine").exists()
 
 
 def test_a_cut_off_clone_is_fetched_anew(place):
@@ -213,16 +246,14 @@ def test_a_cut_off_clone_is_fetched_anew(place):
     shutil.move(place / "ck", source)
     script = place / "repo/setup.sh"
     script.write_text(re.sub(r"^SOURCE=\S+", f"SOURCE={source}", script.read_text(), flags=re.M))
-    half = place / "ck.part"
-    half.mkdir()
-    (half / "half").touch()
+    half, others = place / "ck.klecks-key-part", place / "ck.part"
+    for folder in (half, others):
+        folder.mkdir()
+        (folder / "file").touch()
 
-    tools = place / "tools"
-    tools.mkdir()
-    (tools / "uv").write_text("#!/bin/sh\nexit 1\n")  # it ends at the packages
-    (tools / "uv").chmod(0o755)
-    done = _setup(place, command=("env", f"PATH={tools}:{os.environ['PATH']}", "./setup.sh"))
+    done = _setup(place, command=_uv(place, "exit 1"))  # it ends at the packages
 
     assert "klecks-key: step corridorkey\n" in done.stdout
     assert (place / "ck/corridorkey/blocks.py").read_text() == PATCHED
-    assert not half.exists() and not (place / "ck/half").exists()
+    assert not half.exists() and not (place / "ck/file").exists()
+    assert (others / "file").exists()

@@ -26,7 +26,6 @@ CONSTRAINTS="$HERE/setup/constraints.txt"
 STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
 
 PYTHON="$INSTALL/.venv/bin/python"
-UNFINISHED="$INSTALL/.klecks-key-unfinished"  # there while packages are put in
 PARTS=(  # a model's file and the MB it needs
     "weights/corridorkey_v2.safetensors 2600"
     "weights/foundation_stats.safetensors 1"
@@ -61,21 +60,31 @@ at_commit() {
     [ "$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ]
 }
 
+# The notes of packages whose copying was cut off: pip and uv write INSTALLER and RECORD last.
+packages_cut_off() {
+    "$PYTHON" -c '
+import site
+from pathlib import Path
+
+for folder in (found for root in site.getsitepackages() for found in Path(root).glob("*.dist-info")):
+    if not ((folder / "INSTALLER").exists() and (folder / "RECORD").exists()):
+        print(folder)
+' 2>/dev/null || true
+}
+
 # The packages of constraints.txt that are not there in that version, one per line; CUDA builds ("2.15.0+cu132") count.
 packages_missing() {
-    if [ -e "$UNFINISHED" ]; then
-        echo "packages (unfinished)"
-        return
-    fi
     "$PYTHON" -c '
 import sys
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution
 
 def there(name):
     try:
-        return version(name).split("+")[0]
+        found = distribution(name)
     except PackageNotFoundError:
         return None
+    whole = found.read_text("INSTALLER") is not None and found.read_text("RECORD") is not None
+    return found.version.split("+")[0] if whole else None
 
 wanted = [line.strip() for line in open(sys.argv[1]) if "==" in line]
 missing = [line for line in wanted if there(line.split("==")[0]) != line.split("==")[1]]
@@ -150,13 +159,14 @@ room() {
 
 # The makers' checkout at COMMIT. One that is there at another commit or with other changes is not touched.
 fetch() {
-    local part="$INSTALL.part"  # a clone cut off must not pass for a changed checkout
+    local part="$INSTALL.klecks-key-part"  # one cut off must not pass for a changed checkout
     if [ ! -e "$INSTALL" ]; then
         step corridorkey
         rm -rf "$part"
         mkdir -p "$(dirname "$INSTALL")"
         git clone --no-checkout "$SOURCE" "$part"
         git -C "$part" checkout --quiet "$COMMIT"
+        git -C "$part" apply "$PATCH"
         mv "$part" "$INSTALL"
     fi
     at_commit || fail "$INSTALL is not CorridorKey ${COMMIT:0:8}; move it away and run this again"
@@ -170,23 +180,26 @@ fetch() {
 packages() {
     local pip=("$PYTHON" -m pip)
     step packages
-    if [ -e "$UNFINISHED" ] || [ ! -x "$PYTHON" ]; then
-        rm -rf "$INSTALL/.venv"  # a package half copied looks complete
+    local empty=no  # then it may have been cut off while it was made, and is made again
+    if [ ! -x "$PYTHON" ] || ! compgen -G "$INSTALL/.venv/lib/python*/site-packages/*.dist-info" >/dev/null; then
+        empty=yes
     fi
-    touch "$UNFINISHED"
-
     if command -v uv >/dev/null; then
-        [ -x "$PYTHON" ] || uv venv --python "$PYTHON_VERSION" "$INSTALL/.venv"
+        [ "$empty" = no ] || uv venv --allow-existing --python "$PYTHON_VERSION" "$INSTALL/.venv"
         pip=(env VIRTUAL_ENV="$INSTALL/.venv" uv pip)
     elif command -v "python$PYTHON_VERSION" >/dev/null; then
-        [ -x "$PYTHON" ] || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
+        "$PYTHON" -m pip --version >/dev/null 2>&1 || "python$PYTHON_VERSION" -m venv "$INSTALL/.venv"
     else
         fail "needs uv or python$PYTHON_VERSION"
     fi
 
+    local note
+    while read -r note; do
+        rm -rf "$note"  # else the package passes for complete and is not put in again
+    done < <(packages_cut_off)
+
     "${pip[@]}" install --index-url "$TORCH_INDEX" "$(grep '^torch==' "$CONSTRAINTS")" "$(grep '^torchvision==' "$CONSTRAINTS")"
     "${pip[@]}" install -r "$INSTALL/requirements.txt" -c "$CONSTRAINTS"
-    rm "$UNFINISHED"
 }
 
 # From CorridorKey's own repository and the publishers it names, by its own script.
@@ -206,8 +219,9 @@ models_only() {
 
 starter() {
     mkdir -p "$(dirname "$STARTER")"
-    starter_text > "$STARTER"
-    chmod +x "$STARTER"
+    starter_text > "$STARTER.klecks-key-part"
+    chmod +x "$STARTER.klecks-key-part"
+    mv "$STARTER.klecks-key-part" "$STARTER"
 }
 
 check() {
