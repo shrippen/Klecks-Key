@@ -5,7 +5,6 @@ Skipped when CorridorKey is not set up or the card is in use.
 
 import json
 import signal
-import socket
 import subprocess
 import time
 
@@ -13,6 +12,7 @@ import link
 import numpy as np
 import pytest
 import service
+from harness import answer, connect
 from install import ENVIRONMENT, LOOP, PYTHON, needs_install, python
 
 pytestmark = needs_install
@@ -59,19 +59,10 @@ def serving(tmp_path_factory):
 
 @pytest.fixture
 def client(serving):
-    sock = socket.socket(socket.AF_UNIX)
-    sock.settimeout(START_S)
-    sock.connect(str(serving[0]))
-    found = link.Link(sock)
+    found = connect(serving[0], START_S)
     assert found.receive()[0]["service"] == link.SERVICE_VERSION
     yield found
     found.close()
-
-
-def answer(client) -> tuple[dict, bytearray]:
-    """The next one that is not the notice of a load."""
-    found = client.receive()
-    return client.receive() if found[0]["status"] == "loading" else found
 
 
 def frame(client, plate, hint=None, **more) -> np.ndarray:

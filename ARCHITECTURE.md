@@ -24,7 +24,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
 | `klecks_key/fake.py`, `example.py` | For writing a client: a keyer without model or card (`serve.py --fake`), and a whole client in 30 lines. |
 | `setup.sh`, `setup/` | The installation outside the repository: CorridorKey at the commit measured with, the weights, its Python with pinned packages, one patch, the starter `~/.local/bin/klecks-key`. |
-| `tests/` | Named after their module. Three kinds: anywhere (plan, service with a keyer of the test, `--fake` as a process); in CorridorKey's Python, skipped when it is not set up; on the card, skipped when it is in use. |
+| `tests/` | Named after their module; `harness.py` (no `test_` prefix, like `install.py`) holds what several share: starting the service, connecting, skipping the load notice, and waiting for the service's inner state, the only place that reads it. `test_serve.py` runs the whole program. Three kinds: anywhere (plan, service with a keyer of the test, `--fake` as a process); in CorridorKey's Python, skipped when it is not set up; on the card, skipped when it is in use. |
 | `README.md`, `NOTICE.md`, `LICENSE` | For whoever gets the repository: needs, setup, what the licence asks. |
 
 ## Layers
