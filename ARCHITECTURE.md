@@ -60,7 +60,7 @@ Each block uses only what its arrow points to.
   rest late; the tests of the queue and of the plan, and `--fake` for a client's author, run without CorridorKey
   and without a card.
 - `service.py` knows a keyer only as `Keyer` and imports neither `keeper.py` nor `fake.py`; they import it for
-  the interface, and `link.py` for the job and the refusal reasons. `serve.py`, `service.py` and `keeper.py` write to `journal.py`'s log. `serve.py` alone puts them together.
+  the interface, and `link.py` for the refusal reasons. `serve.py`, `service.py` and `keeper.py` write to `journal.py`'s log. `serve.py` alone puts them together.
 - `render.py` knows no socket and no service: frames come from something with `get`, results go to something
   with `put`. What a client may ask beyond one plain run of the loop is `keeper.py`'s.
 - No model is in this repository. `keeper.py` calls `setup.sh --models` before it loads them, which fetches what is
