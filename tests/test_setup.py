@@ -55,7 +55,8 @@ def place(tmp_path):
     (repo / "setup.sh").write_text(script)
     (repo / "setup.sh").chmod(0o755)
 
-    for part in re.search(r"^PARTS=\((.*?)^\)", script, re.S | re.M)[1].split():
+    parts = re.search(r"^PARTS=\(.*?^\)", script, re.S | re.M)[0]
+    for part in re.findall(r'^ +"(\S+) \d+"$', parts, re.M):
         (install / part).parent.mkdir(parents=True, exist_ok=True)
         (install / part).write_text("x")
         if part.startswith("weights/"):

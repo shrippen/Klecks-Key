@@ -23,12 +23,12 @@ CONSTRAINTS="$HERE/setup/constraints.txt"
 STARTER_MARK="Starts the klecks-key service"  # a starter without it is somebody else's
 
 PYTHON="$INSTALL/.venv/bin/python"
-PARTS=(
-    weights/corridorkey_v2.safetensors
-    weights/foundation_stats.safetensors
-    vfms/cradio/C-RADIOv4-SO400M/model.safetensors
-    vfms/moge/model.pt
-    vfms/rvm/pretrain_rvm_small16_256_204031069.npz
+PARTS=(  # a model's file and the MB it needs
+    "weights/corridorkey_v2.safetensors 2600"
+    "weights/foundation_stats.safetensors 1"
+    "vfms/cradio/C-RADIOv4-SO400M/model.safetensors 1700"
+    "vfms/moge/model.pt 400"
+    "vfms/rvm/pretrain_rvm_small16_256_204031069.npz 300"
 )
 
 fail() {
@@ -76,8 +76,9 @@ for line in missing:
 
 # CorridorKey's own weights carry the commit they were downloaded at; the other models' are fixed by CorridorKey.
 models_missing() {
-    local part note
-    for part in "${PARTS[@]}"; do
+    local entry part note
+    for entry in "${PARTS[@]}"; do
+        part="${entry% *}"
         note="$INSTALL/weights/.cache/huggingface/download/${part#weights/}.metadata"
         if [ ! -f "$INSTALL/$part" ]; then
             echo "$part"
@@ -89,15 +90,12 @@ models_missing() {
 
 # Room for models_missing's lines, in whole GB.
 models_gb() {
-    local line mb=0
-    while read -r line; do
-        case "$line" in
-            weights/corridorkey*) mb=$((mb + 2600)) ;;
-            vfms/cradio/*) mb=$((mb + 1700)) ;;
-            vfms/moge/*) mb=$((mb + 400)) ;;
-            vfms/rvm/*) mb=$((mb + 300)) ;;
-        esac
-    done <<< "$1"
+    local entry mb=0
+    for entry in "${PARTS[@]}"; do
+        if grep -q "^${entry% *}\( at \|$\)" <<< "$1"; then
+            mb=$((mb + ${entry##* }))
+        fi
+    done
     echo $(( (mb + 1023) / 1024 ))
 }
 
