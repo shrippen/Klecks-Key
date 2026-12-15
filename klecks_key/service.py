@@ -240,7 +240,7 @@ class Service:
         self._left_at: float | None = None  # when the last one hung up; None while one is there or before the first
 
     def run(self, listener: socket.socket) -> None:
-        """Serves until nobody has asked for long, or all clients have left."""
+        """Serves until there was no job for long, or all clients have left."""
         threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
         self._work()
 
@@ -438,7 +438,7 @@ class Service:
                 self._turn.notify_all()
 
     def _next(self) -> Task | None:
-        """The next job; parks the model and leaves the card while there is none. None: nobody asked for long, or all
+        """The next job; parks the model and leaves the card while there is none. None: no job for long, or all
         clients have left."""
         with self._turn:
             while not self._waiting:
