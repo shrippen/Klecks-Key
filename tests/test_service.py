@@ -228,6 +228,28 @@ def test_service_waits_for_its_first_client(tmp_path):
     assert running.thread.is_alive()
 
 
+def test_an_estimate_is_no_job(tmp_path):
+    """A program that asks again and again until a clip fits must not keep the model on the card."""
+    running = Running(tmp_path / "s", park_after=0.3, end_after=0.9)
+    running.keyer.loaded = True
+    client = running.client()
+    ask_frame(client, 1)
+    assert head(client)["status"] == "done"
+
+    asked_until = time.monotonic() + 3
+    while running.thread.is_alive() and time.monotonic() < asked_until:
+        try:
+            client.send(ESTIMATE)
+            client.receive()
+        except OSError:
+            break  # it ended
+        time.sleep(0.05)
+
+    running.thread.join(0.5)
+    assert running.keyer.log == ["frame 1", "park"]
+    assert not running.thread.is_alive()
+
+
 def test_parked_model_leaves_the_lock(tmp_path):
     running = Running(tmp_path / "s", park_after=0.1)
     client = running.client()

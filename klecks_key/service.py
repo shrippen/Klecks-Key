@@ -240,7 +240,7 @@ class Service:
         self._left_at: float | None = None  # when the last one hung up; None while one is there or before the first
 
     def run(self, listener: socket.socket) -> None:
-        """Serves until nobody has asked for long, or all clients have left."""
+        """Serves until there was no job for long, or all clients have left."""
         threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
         self._work()
 
@@ -318,6 +318,7 @@ class Service:
         """Why the job is not taken. Call with `_turn`."""
         if not self._may_use():
             return link.HELD, HELD_TEXT
+        self._last_use = time.monotonic()  # a job, unlike an estimate
         if not task.is_clip and any(other.is_clip for other in (self._running, *self._waiting) if other is not None):
             return link.BUSY, "a clip is being keyed"
         return None
@@ -338,7 +339,6 @@ class Service:
         """Whether this service has the card or gets it now. Call with `_turn`."""
         if self._kept():
             return False
-        self._last_use = time.monotonic()
         return self._card.take()
 
     def _release(self, task: Task) -> None:
@@ -438,7 +438,7 @@ class Service:
                 self._turn.notify_all()
 
     def _next(self) -> Task | None:
-        """The next job; parks the model and leaves the card while there is none. None: nobody asked for long, or all
+        """The next job; parks the model and leaves the card while there is none. None: no job for long, or all
         clients have left."""
         with self._turn:
             while not self._waiting:
