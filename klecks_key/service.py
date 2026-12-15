@@ -240,7 +240,7 @@ class Service:
         self._left_at: float | None = None  # when the last one hung up; None while one is there or before the first
 
     def run(self, listener: socket.socket) -> None:
-        """Serves until nobody has asked for long."""
+        """Serves until nobody has asked for long, or all clients have left."""
         threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
         self._work()
 
@@ -257,6 +257,8 @@ class Service:
     def _serve(self, client: Link) -> None:
         clip: Task | None = None
         with self._turn:
+            if self._ending:
+                return client.close()  # without a hello: the client starts the next service
             self._clients += 1
             self._left_at = None
         try:
@@ -443,12 +445,13 @@ class Service:
                 now = time.monotonic()
                 idle = now - self._last_use
                 alone = self._left_at is not None and now - self._left_at >= self._left_after
-                if self._card.held and (alone or idle >= self._park_after):
+                if self._card.held and not alone and idle >= self._park_after:
                     self._keyer.park()
                     self._card.free()
-                    log.info("%s: the model left the card", "no client is left" if alone else "no job for long")
+                    log.info("no job for long: the model left the card")
                 if self._ended or alone or idle >= self._end_after:
-                    return None
+                    self._ending = True
+                    return None  # the end of the process empties the card and frees its lock
                 wait = (self._park_after if self._card.held else self._end_after) - idle
                 if self._left_at is not None:
                     wait = min(wait, self._left_at + self._left_after - now)
