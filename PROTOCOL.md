@@ -16,7 +16,8 @@ Connect. If nobody listens, run the starter detached (`setsid --fork`, its stder
 nobody reads: a full one stops the service; it keeps a log itself) and try again: the socket is there in under a
 second, the hello after torch is imported (seconds, on a busy disk a minute). Two starters at once are no problem, the
 second service leaves. Without a job for 5 minutes the model leaves the card, after 30 minutes the service ends: expect a
-hang-up on an old connection and connect again.
+hang-up on an old connection and connect again. 10 seconds after the last client hung up it ends, too: stay connected
+while you may ask again soon, hang up when you are done.
 
 ## Messages
 
