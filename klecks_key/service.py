@@ -26,6 +26,7 @@ from link import Job, Link, Refused
 READ_AHEAD = 8  # frames of a clip waiting here
 PARK_AFTER_S = 300.0  # without a job: the card's memory goes back, the model waits in RAM
 END_AFTER_S = 1800.0  # without a job: the service ends
+LEFT_AFTER_S = 10.0  # after the last client hung up: the service ends; some programs connect anew for every job
 QUIET_S = 5.0  # after a release nobody gets the card: the one who asked takes the lock
 LOOK_S = 0.2  # how often a blocked thread looks whether its job was stopped
 
@@ -220,11 +221,13 @@ class Service:
     def __init__(
         self, keyer: Keyer, hello: dict, card: CardLock,
         park_after: float = PARK_AFTER_S, end_after: float = END_AFTER_S, quiet: float = QUIET_S,
+        left_after: float = LEFT_AFTER_S,
     ):  # fmt: skip
         self._keyer = keyer
         self._hello = hello
         self._card = card
         self._park_after, self._end_after, self._quiet = park_after, end_after, quiet
+        self._left_after = left_after
         self._turn = threading.Condition()  # guards what follows
         self._waiting: collections.deque[Task] = collections.deque()
         self._running: Task | None = None
@@ -233,9 +236,11 @@ class Service:
         self._ending = False  # no more jobs
         self._ended = False  # the worker stops
         self._last_use = time.monotonic()
+        self._clients = 0  # connected now
+        self._left_at: float | None = None  # when the last one hung up; None while one is there or before the first
 
     def run(self, listener: socket.socket) -> None:
-        """Serves until nobody has asked for long."""
+        """Serves until nobody has asked for long, or all clients have left."""
         threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
         self._work()
 
@@ -251,6 +256,11 @@ class Service:
 
     def _serve(self, client: Link) -> None:
         clip: Task | None = None
+        with self._turn:
+            if self._ending:
+                return client.close()  # without a hello: the client starts the next service
+            self._clients += 1
+            self._left_at = None
         try:
             client.send(self._hello)
             while message := client.receive():
@@ -410,7 +420,10 @@ class Service:
     def _leave(self, client: Link) -> None:
         with self._turn:
             left = self._take_out(lambda task: task.link is client, HUNG_UP)
-            self._stop(lambda task: task.link is client, HUNG_UP)
+            self._clients -= 1
+            if not self._clients:
+                self._left_at = time.monotonic()
+            self._stop(lambda task: task.link is client, HUNG_UP)  # wakes the worker, too
         for task in left:
             task.note(f"{HUNG_UP} before its turn")
 
@@ -425,17 +438,24 @@ class Service:
                 self._turn.notify_all()
 
     def _next(self) -> Task | None:
-        """The next job; parks the model and leaves the card while there is none. None: nobody asked for long."""
+        """The next job; parks the model and leaves the card while there is none. None: nobody asked for long, or all
+        clients have left."""
         with self._turn:
             while not self._waiting:
-                idle = time.monotonic() - self._last_use
-                if self._card.held and idle >= self._park_after:
+                now = time.monotonic()
+                idle = now - self._last_use
+                alone = self._left_at is not None and now - self._left_at >= self._left_after
+                if self._card.held and not alone and idle >= self._park_after:
                     self._keyer.park()
                     self._card.free()
                     log.info("no job for long: the model left the card")
-                if self._ended or idle >= self._end_after:
-                    return None
-                self._turn.wait((self._park_after if self._card.held else self._end_after) - idle)
+                if self._ended or alone or idle >= self._end_after:
+                    self._ending = True
+                    return None  # the end of the process empties the card and frees its lock
+                wait = (self._park_after if self._card.held else self._end_after) - idle
+                if self._left_at is not None:
+                    wait = min(wait, self._left_at + self._left_after - now)
+                self._turn.wait(wait)
             self._running = self._waiting.popleft()
             return self._running
 

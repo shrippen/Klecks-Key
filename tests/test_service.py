@@ -12,7 +12,7 @@ import pytest
 
 import link
 import service
-from harness import PATIENCE_S, QUIET_S, Running, answer, head, until
+from harness import PATIENCE_S, QUIET_S, Running, answer, connect, head, until
 
 BIG_KEY = 30_000_000
 BIG = {"height": 1024, "width": 1366}  # 8 MB of pixels: more than the socket holds
@@ -182,6 +182,50 @@ def test_idle_service_parks_the_model_then_ends(tmp_path):
     running.thread.join(PATIENCE_S)
     assert not running.thread.is_alive()
     assert running.keyer.log == ["frame 1", "park"]
+
+
+def test_service_ends_soon_after_the_last_client_left(tmp_path):
+    """A host that was closed must not keep the card for minutes."""
+    running = Running(tmp_path / "s", left_after=0.2)
+    running.keyer.loaded = True
+    first, last = running.client(), running.client()
+    ask_frame(first, 1)
+    assert head(first)["status"] == "done"
+
+    first.close()
+    time.sleep(0.5)
+    assert running.thread.is_alive(), "a client is still there"
+
+    last.close()
+    running.thread.join(PATIENCE_S)
+    assert not running.thread.is_alive()
+    assert running.keyer.log == ["frame 1"], "parking would only take time"
+
+
+def test_who_comes_at_the_end_is_hung_up_without_a_hello(tmp_path):
+    """Programs start the service again only when no hello came; after it their job would be lost."""
+    running = Running(tmp_path / "s", left_after=0.1)
+    running.client().close()
+    running.thread.join(PATIENCE_S)
+    assert not running.thread.is_alive()
+    assert connect(running.path).receive() is None
+
+
+def test_a_client_back_in_time_keeps_the_service(tmp_path):
+    """Programs open a connection for every job."""
+    running = Running(tmp_path / "s", left_after=0.5)
+    running.keyer.loaded = True
+    running.client().close()
+    client = running.client()
+    time.sleep(0.8)
+    ask_frame(client, 1)
+    assert head(client)["status"] == "done"
+
+
+def test_service_waits_for_its_first_client(tmp_path):
+    running = Running(tmp_path / "s", left_after=0.1)
+    time.sleep(0.4)
+    assert running.thread.is_alive()
 
 
 def test_parked_model_leaves_the_lock(tmp_path):
