@@ -318,6 +318,7 @@ class Service:
         """Why the job is not taken. Call with `_turn`."""
         if not self._may_use():
             return link.HELD, HELD_TEXT
+        self._last_use = time.monotonic()  # a job, unlike an estimate
         if not task.is_clip and any(other.is_clip for other in (self._running, *self._waiting) if other is not None):
             return link.BUSY, "a clip is being keyed"
         return None
@@ -338,7 +339,6 @@ class Service:
         """Whether this service has the card or gets it now. Call with `_turn`."""
         if self._kept():
             return False
-        self._last_use = time.monotonic()
         return self._card.take()
 
     def _release(self, task: Task) -> None:

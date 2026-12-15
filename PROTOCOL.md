@@ -77,7 +77,8 @@ carried over, that one counts. A hint below 0.05 everywhere shows nobody and cou
 also for `frame`. From a reference frame in the middle, key twice: on from it, and back from it with the frames reversed.
 
 **`estimate`**: `height`, `width`, `frames`, `window`, `memory_share`. Answer: `done` with `need_gb`, `free_gb`
-(GiB; what the service itself occupies counts as free) and the largest `window` that fits now, 0 when none does.
+(GiB; what the service itself occupies counts as free) and the largest `window` that fits now, 0 when none does. It is
+no job: it keeps neither the model on the card nor the service.
 
 **`cancel`**: `id` of a job of this connection, which then ends as refused (`cancelled`). No answer of its own. It is read
 in its turn: behind the plates of a clip it counts when the service has taken those. Hanging up is noticed at once and
