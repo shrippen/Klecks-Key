@@ -238,6 +238,9 @@ try:
     served(loop).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
 except link.Refused as error:
     found["clip"] = [error.reason, tries, found["parked"]]
+found["refused"] = held == [round(plan.need_gb(90, 120, job.frames, job.window), 3)] * 2
+held.clear()
+served(Echo).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
 found["held"] = held == [round(need, 3) for need in (plan.need_gb(90, 120, job.frames, job.window), plan.frame_least_gb(90, 120))]
 print(json.dumps(found))
 """
@@ -260,6 +263,7 @@ def test_pixels_between_client_and_loop():
     assert found["twice"] == ["memory", [True, False], 2]
     assert found["low memory"] == ["memory", [False], 1]
     assert found["clip"] == ["memory", [False], 1]
+    assert found["refused"], "the next try needs the room of the window"
     assert found["held"], "a clip asks for the room of its window, and for a frame's once it is over"
 
 
@@ -272,7 +276,7 @@ import keeper, link, render
 render.DEVICE = "cpu"
 said = []
 room = SimpleNamespace(hold=lambda gib, card: said.append("hold"), withdraw=lambda: said.append("withdraw"))
-keeper.torch.cuda.mem_get_info = lambda: (0, 24 * 2**30)
+keeper.torch.cuda.get_device_properties = lambda device: SimpleNamespace(total_memory=24 * 2**30)
 keeper._card = lambda: "0000:0D:00.0"
 made = keeper.Keeper(room)
 job = link.Job(64, 64)
@@ -289,3 +293,40 @@ def test_room_is_given_back_when_nobody_works():
     done = python("-c", ROOM_SCRIPT)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == ["hold", "withdraw"] * 2
+
+
+# A card so full that not even CUDA's context fits: every call that makes one fails, with another error than torch's own.
+FULL_SCRIPT = """
+import json
+from types import SimpleNamespace
+import torch
+import keeper, link, plan
+
+
+def no_context(*args, **more):
+    raise torch.AcceleratorError("CUDA error: out of memory")
+
+
+said = []
+keeper.torch.cuda.mem_get_info = keeper.load_model = no_context
+keeper.torch.cuda.get_device_properties = lambda device: SimpleNamespace(
+    total_memory=24 * 2**30, pci_domain_id=0, pci_bus_id=13, pci_device_id=0)
+keeper.fetch_models = lambda still: None
+made = keeper.Keeper(SimpleNamespace(hold=lambda gib, card: said.append([round(gib, 3), card]), withdraw=lambda: None))
+made.claim(link.Job(1080, 1920))
+made.claim(link.Job(1080, 1920, 200, 8))
+wanted = [plan.frame_least_gb(1080, 1920), plan.need_gb(1080, 1920, 200, 8)]
+try:
+    made.load(lambda: None)
+except link.Refused as error:
+    reason = error.reason
+print(json.dumps([said == [[round(gib + plan.CONTEXT_GB, 3), "0000:0D:00.0"] for gib in wanted], reason]))
+"""
+
+
+@needs_install
+def test_room_is_asked_for_on_a_full_card():
+    """Just then it is needed; without it Resolve never hears of it and the next job fails the same way."""
+    done = python("-c", FULL_SCRIPT)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [True, "memory"]
