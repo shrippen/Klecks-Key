@@ -84,7 +84,7 @@ class Failing(keeper.ServedLoop):
 
 
 keeper.ServedLoop = Failing
-served = keeper.Keeper()
+served = keeper.Keeper(None)
 served._model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
 job = link.Job(64, 64, 4, 4)
 plate = ({}, np.zeros((64, 64, 3), np.float16).tobytes())
@@ -147,7 +147,7 @@ def full(*args, **more):
 keeper.SETUP = place / "good"
 keeper.load_model = full
 try:
-    keeper.Keeper().load(lambda: None)
+    keeper.Keeper(None).load(lambda: None)
 except Exception as error:
     found["full card"] = getattr(error, "reason", repr(error))
 print(json.dumps(found))
@@ -170,7 +170,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 import numpy as np
 import torch
-import keeper, link, render
+import keeper, link, plan, render
 
 render.DEVICE = "cpu"
 found = {}
@@ -193,13 +193,15 @@ class Echo(keeper.ServedLoop):
 
 def served(loop):
     keeper.ServedLoop = loop
-    made = keeper.Keeper()
+    made = keeper.Keeper(None)
     made._model = SimpleNamespace(foundations=SimpleNamespace(rvm=None), stage1=None, stage2=None)
-    made.park = lambda: found.__setitem__("parked", found.get("parked", 0) + 1)
+    made._unload = lambda: found.__setitem__("parked", found.get("parked", 0) + 1)
     return made
 
 
 keeper.Keeper._budget_gb = lambda self, job: 100.0
+held = []
+keeper.Keeper._hold = lambda self, job, need_gb: held.append(round(need_gb, 3))
 key = served(Echo).frame(job, bytearray(plate.tobytes()))
 key = np.frombuffer(key, np.float32).reshape(90, 120, 4)
 found["left"], found["right"], found["below"] = (key[at].tolist() for at in ((20, 10), (20, 110), (80, 10)))
@@ -236,6 +238,7 @@ try:
     served(loop).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
 except link.Refused as error:
     found["clip"] = [error.reason, tries, found["parked"]]
+found["held"] = held == [round(need, 3) for need in (plan.need_gb(90, 120, job.frames, job.window), plan.frame_least_gb(90, 120))]
 print(json.dumps(found))
 """
 
@@ -257,3 +260,32 @@ def test_pixels_between_client_and_loop():
     assert found["twice"] == ["memory", [True, False], 2]
     assert found["low memory"] == ["memory", [False], 1]
     assert found["clip"] == ["memory", [False], 1]
+    assert found["held"], "a clip asks for the room of its window, and for a frame's once it is over"
+
+
+# When the room asked for is given back: the model is parked because nobody works, and dropped; not after each job.
+ROOM_SCRIPT = """
+import json
+from types import SimpleNamespace
+import keeper, link, render
+
+render.DEVICE = "cpu"
+said = []
+room = SimpleNamespace(hold=lambda gib, card: said.append("hold"), withdraw=lambda: said.append("withdraw"))
+keeper.torch.cuda.mem_get_info = lambda: (0, 24 * 2**30)
+keeper._card = lambda: "0000:0D:00.0"
+made = keeper.Keeper(room)
+job = link.Job(64, 64)
+for leave in (made.park, made.drop):
+    made.claim(job)
+    leave()
+print(json.dumps(said))
+"""
+
+
+@needs_install
+def test_room_is_given_back_when_nobody_works():
+    """The service may live on for half an hour; Resolve should have the whole card by then."""
+    done = python("-c", ROOM_SCRIPT)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == ["hold", "withdraw"] * 2

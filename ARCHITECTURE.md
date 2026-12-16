@@ -19,6 +19,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
 | `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
 | `klecks_key/journal.py` | The service's log file and what limits it. |
+| `klecks_key/reserve.py` | The file that asks other programs to leave room on the card: its form and its lock. |
 | `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (a hint on any frame, what fits the card). |
 | `klecks_key/render.py` | The loop over one job: frames in, window by window through the model's groups, each finished frame out at once. |
 | `klecks_key/plan.py` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
@@ -42,6 +43,7 @@ Each block uses only what its arrow points to.
         │  Keyer, Clip (the interface, defined in service.py)
         ▼
  keeper.py      the model, kept loaded ──► plan.py    what fits the card        (fake.py stands in its place)
+        │                          └───► reserve.py    asks others for room
         │
         ▼
  render.py      the loop over one job ──► plan.py    order and memory
@@ -55,7 +57,7 @@ Each block uses only what its arrow points to.
 - Out go only alpha and the raw foreground, at the plate's size. No despill, cutout or checkerboard, no picture
   file read or written, no sentence for a user: a refusal carries a reason for the program and a text for a log.
 - torch and the `corridorkey` package are imported by `render.py` and `keeper.py` only. `link.py`, `journal.py`,
-  `service.py`, `serve.py` and `plan.py` use the standard library only, `fake.py` and `example.py` numpy besides. The reasons:
+  `reserve.py`, `service.py`, `serve.py` and `plan.py` use the standard library only, `fake.py` and `example.py` numpy besides. The reasons:
   the socket must be open and a second service gone before torch is loaded (seconds), so `serve.py` imports the
   rest late; the tests of the queue and of the plan, and `--fake` for a client's author, run without CorridorKey
   and without a card.
@@ -79,7 +81,7 @@ Each block uses only what its arrow points to.
 | one job | The frames' views and features, the mattes carried between windows, the client's hints, frames waiting, why it ended. | `render.Loop`, in `keeper.py` its loop and queues, `service.Task` |
 | one connection | The socket; the clip its plates belong to. | `link.Link`, `service.py` |
 | the service | The model and where it is (card, RAM, gone); the queue, the running job, the last use, how many clients are connected, the quiet time after a `release`; the lock of the card. | `keeper.Keeper`, `service.Service`, `service.CardLock` |
-| on disk | The socket and two lock files in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, about 3 MB at most): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `setup.sh`, `journal.py` |
+| on disk | The socket, two lock files and the room asked for (`reserve`) in `$XDG_RUNTIME_DIR/klecks-key/`; the installation; the log (`~/.local/state/klecks-key/service.log`, about 3 MB at most): each job's size and outcome, for people only, never read back. No settings, no results. | `serve.py`, `reserve.py`, `setup.sh`, `journal.py` |
 
 Nothing of a job outlives it: no variable of a module, nothing on the keeper but the model. A client that wants
 to continue a clip later keeps `loop` and `commit` of the hello with its result.

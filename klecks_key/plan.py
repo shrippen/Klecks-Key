@@ -36,6 +36,7 @@ _PEAK_GB = (
 )
 MARGIN_SCALE = 1.1
 MARGIN_GB = 0.3
+CONTEXT_GB = 0.6  # what CUDA and torch hold beside the tensors, measured on a 3090
 
 
 @dataclass(frozen=True)
@@ -140,10 +141,15 @@ def need_gb(height: int, width: int, frames: int, window: int) -> float:
     return peak * MARGIN_SCALE + MARGIN_GB + held * view
 
 
+def frame_least_gb(height: int, width: int) -> float:
+    """What a single frame needs with one model group at a time on the card."""
+    full_h, full_w = padded(height, width)
+    return peak_gb(full_h * full_w / MEGA, 1) * MARGIN_SCALE + MARGIN_GB
+
+
 def frame_need_gb(height: int, width: int) -> float:
     """What a single frame needs with the whole model on the card."""
-    full_h, full_w = padded(height, width)
-    return MODEL_GB + peak_gb(full_h * full_w / MEGA, 1) * MARGIN_SCALE + MARGIN_GB
+    return MODEL_GB + frame_least_gb(height, width)
 
 
 def largest_window(free_gb: float, height: int, width: int, frames: int) -> int:

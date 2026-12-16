@@ -63,6 +63,8 @@ def test_nobody_else_reads_it(state):
 KEEPER = """
 class Keeper:
     loaded = True
+    def __init__(self, reserve): pass
+    def claim(self, job): pass
     def frame(self, job, pixels): return b"key"
     def park(self): pass
 """

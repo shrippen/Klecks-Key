@@ -50,6 +50,14 @@ def test_frame_comes_back_with_what_was_used(running):
     assert client.receive() == ({"id": 3, "status": "done", **USED, "hint_strength": 0.5}, plate(3))
 
 
+def test_room_is_asked_for_before_the_model_is_loaded(running):
+    running.keyer.load = lambda still: running.keyer.claimed.append("load")
+    client = running.client()
+    ask_frame(client, 1, width=2)
+    answer(client)
+    assert running.keyer.claimed == [2, "load"]
+
+
 def test_clip_gives_every_frame_while_it_is_sent(running):
     running.keyer.loaded = True
     client = running.client()
