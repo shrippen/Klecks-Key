@@ -320,7 +320,8 @@ try:
     made.load(lambda: None)
 except link.Refused as error:
     reason = error.reason
-print(json.dumps([said == [[round(gib + plan.CONTEXT_GB, 3), "0000:0D:00.0"] for gib in wanted], reason]))
+window = made.estimate(link.Job(1080, 1920, 200, 8))["window"]
+print(json.dumps([window, said == [[round(gib + plan.CONTEXT_GB, 3), "0000:0D:00.0"] for gib in wanted], reason]))
 """
 
 
@@ -329,4 +330,4 @@ def test_room_is_asked_for_on_a_full_card():
     """Just then it is needed; without it Resolve never hears of it and the next job fails the same way."""
     done = python("-c", FULL_SCRIPT)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == [True, "memory"]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [0, True, "memory"]

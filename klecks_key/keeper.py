@@ -250,7 +250,12 @@ class Keeper:
 
     def _budget_gb(self, job: Job) -> float:
         """What this process may use: free now or its own already, at most the client's share of the card."""
-        free, total = torch.cuda.mem_get_info()
+        try:
+            free, total = torch.cuda.mem_get_info()
+        except RuntimeError as error:
+            if not _no_room(error):
+                raise
+            return 0.0
         own = torch.cuda.memory_reserved()
         return min(free + own, job.memory_share * total) / plan.GIB
 
