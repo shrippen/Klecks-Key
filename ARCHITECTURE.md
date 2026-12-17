@@ -17,7 +17,7 @@ repository of its own only because it is derived from CorridorKey and stands und
 | `PROTOCOL.md` | The contract with clients, written for outsiders: where the socket is, the messages, the pixels, the jobs, the refusals, the lock of the card. |
 | `klecks_key/link.py` | The bytes on the socket: how a message is framed, the names of jobs, answers and refusal reasons, `SERVICE_VERSION`; what a job for the model says, read and checked once (`Job`, with the defaults). |
 | `klecks_key/serve.py` | The process: one per user (a second one leaves), opens the socket, then loads the rest and picks the keyer. |
-| `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
+| `klecks_key/service.py` | Whose turn it is: the queue, one job at a time, cancelling, `release`, `park`, the lock of the card, leaving the card and ending when idle. Defines what a keyer is (`Keyer`, `Clip`). |
 | `klecks_key/journal.py` | The service's log file and what limits it. |
 | `klecks_key/reserve.py` | The file that asks other programs to leave room on the card: its form and its lock. |
 | `klecks_key/keeper.py` | The keyer with the model: has `setup.sh` fetch missing models, loads it once, keeps it, moves it on and off the card; turns a job into a run of the loop (a hint on any frame, what fits the card). |

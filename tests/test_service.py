@@ -154,6 +154,34 @@ def test_release_without_stop_waits_for_the_job(running):
     assert running.keyer.log == ["frame 1", "drop"]
 
 
+def test_park_leaves_the_card_until_the_next_job(running):
+    """As resolve-linux-vst asks for it when Resolve's encoder finds no room."""
+    client, resolve = running.client(), running.client()
+    ask_frame(client, 1)
+    assert [head(client)["status"] for _ in range(2)] == ["loading", "done"]
+    resolve.send({"ask": "park", "id": 1})
+    assert head(resolve) == {"id": 1, "status": "done"}
+    assert running.keyer.log == ["frame 1", "park"]
+    with open(running.lock) as lock:
+        assert take(lock)
+
+    ask_frame(client, 2)
+    assert head(client)["status"] == "done", "neither refused nor loaded again"
+
+
+def test_park_takes_no_job_away(running):
+    running.keyer.loaded = True
+    running.keyer.gate.clear()
+    client, resolve = running.client(), running.client()
+    ask_frame(client, 1)
+    assert running.keyer.began.wait(PATIENCE_S)
+    resolve.send({"ask": "park", "id": 1})
+    assert head(resolve)["reason"] == "busy"
+    running.keyer.gate.set()
+    assert head(client)["status"] == "done"
+    assert "park" not in running.keyer.log
+
+
 def take(lock) -> bool:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

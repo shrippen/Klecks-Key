@@ -91,6 +91,10 @@ frames), one window, and the key being sent. So wait for the answer, without a s
 waits for a download of missing models, which has no time limit; with it, for at most 10 seconds of that. Meanwhile
 everybody is refused (`held`). Answer: `done`. Hanging up or `cancel` withdraws it.
 
+**`park`**: takes the model off the card and keeps it in RAM, as 5 minutes without a job do; the next job brings it back.
+For a program that needs room for a moment. Answer: `done`, or refused (`busy`) when a job of anybody waits or runs. A
+service older than this question refuses it as `bad`.
+
 **`end`**: ends a service without work, so that another version can start. Answer: `done`, then the service hangs up; or
 refused (`busy`) when a job of anybody waits or runs.
 
@@ -106,7 +110,7 @@ error's trace, or what the download of the models said.
 | Reason | |
 |---|---|
 | `held` | another program has the card for itself |
-| `busy` | a clip waits or runs; for `end`: any job |
+| `busy` | a clip waits or runs; for `end` and `park`: any job |
 | `dropped` | a newer frame took its place |
 | `cancelled` | by the client |
 | `memory` | does not fit the card |
@@ -132,7 +136,7 @@ holds `$XDG_RUNTIME_DIR/klecks-key/reserve` locked (flock, exclusive). It is emp
 - The MiB include what the process already occupies (NVML tells): the rest should stay free.
 - Who gets the lock (shared, without waiting) reads a file of a service that is gone: it asks nothing.
 - The need is that of the job: one frame, or a clip's window. It stays between jobs, so the next frame finds its room
-  (after a clip that ran, the room of one frame); after 5 minutes without one, and with `release`, it is withdrawn.
+  (after a clip that ran, the room of one frame); after 5 minutes without one, and with `release` or `park`, it is withdrawn.
 - Others may make room only a moment later. A clip on a full card may get a small window or be refused with `memory`; a
   second try finds more. An estimate asks for nothing.
 
