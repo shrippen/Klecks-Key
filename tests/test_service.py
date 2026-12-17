@@ -159,6 +159,7 @@ def test_park_leaves_the_card_until_the_next_job(running):
     client, resolve = running.client(), running.client()
     ask_frame(client, 1)
     assert [head(client)["status"] for _ in range(2)] == ["loading", "done"]
+    running.wait_idle()
     resolve.send({"ask": "park", "id": 1})
     assert head(resolve) == {"id": 1, "status": "done"}
     assert running.keyer.log == ["frame 1", "park"]
