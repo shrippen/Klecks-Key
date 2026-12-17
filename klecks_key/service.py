@@ -287,6 +287,8 @@ class Service:
             return self._enqueue(task)
         if ask == link.ASK_RELEASE:
             return self._release(task)
+        if ask == link.ASK_PARK:
+            return self._park(task)
         if ask == link.ASK_ESTIMATE:
             return self._estimate(task)
         if ask == link.ASK_CANCEL:
@@ -369,6 +371,26 @@ class Service:
             return task.tell_end()
         task.answer(link.DONE)
 
+    def _has_work(self) -> bool:
+        """Call with `_turn`."""
+        return bool(self._running is not None or self._waiting or self._releasing)
+
+    def _leave_card(self) -> None:
+        """The model waits in RAM. Call with `_turn`, while nothing runs."""
+        self._keyer.park()
+        self._card.free()
+
+    def _park(self, task: Task) -> None:
+        """Leaves the card at once unless there is work; the next job brings the model back."""
+        with self._turn:
+            busy = self._has_work()
+            if not busy and self._card.held:
+                self._leave_card()
+                log.info("the model left the card for another program")
+        if busy:
+            return task.refuse(link.BUSY, "a job waits or runs")
+        task.answer(link.DONE)
+
     def _cancel(self, task: Task) -> None:
         """Ends the client's job of that id; one that runs is answered when it has stopped."""
         def meant(other: Task) -> bool:
@@ -390,7 +412,7 @@ class Service:
     def _end(self, task: Task) -> None:
         """Ends the service unless it has work: nobody's job is taken away."""
         with self._turn:
-            busy = self._running is not None or self._waiting or self._releasing
+            busy = self._has_work()
             self._ending = self._ending or not busy
         if busy:
             return task.refuse(link.BUSY, "a job waits or runs")
@@ -449,8 +471,7 @@ class Service:
                 idle = now - self._last_use
                 alone = self._left_at is not None and now - self._left_at >= self._left_after
                 if self._card.held and not alone and idle >= self._park_after:
-                    self._keyer.park()
-                    self._card.free()
+                    self._leave_card()
                     log.info("no job for long: the model left the card")
                 if self._ended or alone or idle >= self._end_after:
                     self._ending = True

@@ -23,6 +23,7 @@ ASK_FRAME = "frame"
 ASK_CLIP = "clip"
 ASK_ESTIMATE = "estimate"
 ASK_RELEASE = "release"
+ASK_PARK = "park"
 ASK_CANCEL = "cancel"
 ASK_END = "end"
 
