@@ -68,6 +68,7 @@ class FakeKeyer:
         self.began = threading.Event()
         self.log: list[str] = []
         self.loaded = False
+        self.claimed: list[int] = []
 
     def _wait(self, check) -> None:
         self.loaded = True
@@ -77,6 +78,9 @@ class FakeKeyer:
 
     def load(self, still):
         self.loaded = True
+
+    def claim(self, job):
+        self.claimed.append(job.width)
 
     def frame(self, job, pixels):
         self._wait(lambda: None)

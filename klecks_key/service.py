@@ -78,6 +78,9 @@ class Keyer(Protocol):
     def load(self, still: Callable[[], None]) -> None:
         """Into memory; asked before a job when it is not `loaded`. `still` goes on telling the client, or raises Cancelled."""
 
+    def claim(self, job: Job) -> None:
+        """Asks other programs to leave the job its room on the card; before `load`. Holds until `park` or `drop`."""
+
     def frame(self, job: Job, pixels: bytearray) -> bytes:
         """The key of one frame."""
 
@@ -463,6 +466,7 @@ class Service:
         task.note("begins")
         try:
             task.check()
+            self._keyer.claim(task.job)
             if not self._keyer.loaded:
                 task.loading()
                 self._keyer.load(task.loading)

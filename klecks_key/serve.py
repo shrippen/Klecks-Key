@@ -17,6 +17,7 @@ FOLDER = "klecks-key"
 SOCKET = "key.sock"
 LOCK = "key.lock"
 CARD_LOCK = "card.lock"
+RESERVE = "reserve"  # what other programs leave free
 FAKE = "--fake"  # no model, no card: for developing a client
 INSTALL_ENV = "CORRIDORKEY_DIR"
 INSTALL = Path(os.environ.get(INSTALL_ENV) or Path.home() / ".local" / "share" / "klecks" / "corridorkey")
@@ -67,12 +68,17 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # as an error where it works: it stops a download, the socket goes
     try:
         if fake:
-            from fake import FakeKeyer as Keyer
+            from fake import FakeKeyer
+
+            keyer = FakeKeyer()
         else:
-            from keeper import Keeper as Keyer
+            from keeper import Keeper
+            from reserve import Reserve
+
+            keyer = Keeper(Reserve(place / RESERVE))
         hello = {"service": link.SERVICE_VERSION, "loop": plan.LOOP_VERSION, "commit": commit()}
         journal.log.info("the service began: %s", hello)
-        Service(Keyer(), hello, CardLock(place / CARD_LOCK)).run(listener)
+        Service(keyer, hello, CardLock(place / CARD_LOCK)).run(listener)
     except Exception:
         journal.log.exception("the service broke off")
         raise

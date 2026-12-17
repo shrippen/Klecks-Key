@@ -17,6 +17,9 @@ class FakeKeyer:
     def load(self, still) -> None:
         pass
 
+    def claim(self, job: Job) -> None:
+        pass
+
     def frame(self, job: Job, pixels: bytearray) -> bytes:
         return _key(job, pixels)
 

@@ -11,6 +11,7 @@ background).
 | Socket (unix, stream) | `$XDG_RUNTIME_DIR/klecks-key/key.sock` |
 | Starter | `~/.local/bin/klecks-key` |
 | Lock of the card | `$XDG_RUNTIME_DIR/klecks-key/card.lock` |
+| Room it needs on the card | `$XDG_RUNTIME_DIR/klecks-key/reserve` |
 
 Connect. If nobody listens, run the starter detached (`setsid --fork`, its stderr to `/dev/null` or a file, never to a pipe
 nobody reads: a full one stops the service; it keeps a log itself) and try again: the socket is there in under a
@@ -120,3 +121,19 @@ on the card, and refuses with `held` when it cannot get it. The kernel frees the
 1. Try the lock without waiting.
 2. Taken? Send `release`, then go to 1. For 5 seconds after a `release` the service refuses everybody, so this ends.
 3. Keep the file open for as long as the card is needed.
+
+## Room on the card
+
+A program that keeps more of the card than it needs can leave the service its room. The service
+holds `$XDG_RUNTIME_DIR/klecks-key/reserve` locked (flock, exclusive). It is empty until the first job, then has one line:
+
+    4711 4608 0000:0D:00.0        the service's process, MiB it needs, the card's PCI address
+
+- The MiB include what the process already occupies (NVML tells): the rest should stay free.
+- Who gets the lock (shared, without waiting) reads a file of a service that is gone: it asks nothing.
+- The need is that of the job: one frame, or a clip's window. It stays between jobs, so the next frame finds its room
+  (after a clip that ran, the room of one frame); after 5 minutes without one, and with `release`, it is withdrawn.
+- Others may make room only a moment later. A clip on a full card may get a small window or be refused with `memory`; a
+  second try finds more. An estimate asks for nothing.
+
+In Resolve, [resolve-linux-vst](https://github.com/shrippen/resolve-linux-vst) follows it.

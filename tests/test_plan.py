@@ -106,6 +106,7 @@ def test_largest_window_leaves_the_margin():
 
 def test_a_frame_with_the_whole_model_needs_more_than_a_group():
     assert plan.frame_need_gb(1080, 1920) == pytest.approx(plan.MODEL_GB + 2.8 * plan.MARGIN_SCALE + plan.MARGIN_GB, abs=0.1)
+    assert plan.frame_least_gb(1080, 1920) == pytest.approx(plan.frame_need_gb(1080, 1920) - plan.MODEL_GB)
     assert plan.frame_need_gb(1080, 1920) < plan.frame_need_gb(2160, 3840)
 
 

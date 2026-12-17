@@ -23,6 +23,7 @@ import render
 from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
 from journal import log
 from link import RGB, Job
+from reserve import Reserve
 from service import TEXT_LIMIT, Clip
 
 INSTALL_ENV = "CORRIDORKEY_DIR"
@@ -110,6 +111,25 @@ class Keys:
         self._give(frame, memoryview(key).cast("B"))
 
 
+def _card() -> str:
+    """The PCI address of the card, as NVIDIA's libraries write it: 0000:0D:00.0."""
+    found = torch.cuda.get_device_properties(render.DEVICE)
+    return f"{found.pci_domain_id:04X}:{found.pci_bus_id:02X}:{found.pci_device_id:02X}.0"
+
+
+def _no_room(error: RuntimeError) -> bool:
+    """Is the card full? Where CUDA's context does not fit, torch raises another error than its OutOfMemoryError."""
+    return isinstance(error, torch.cuda.OutOfMemoryError) or "out of memory" in str(error)
+
+
+def _frame_gb(job: Job) -> float:
+    return plan.frame_least_gb(job.height, job.width)
+
+
+def _window_gb(job: Job, window: int) -> float:
+    return plan.need_gb(job.height, job.width, job.frames, window)
+
+
 def fetch_models(still: Callable[[], None]) -> None:
     """Has `setup.sh` fetch the models that are missing, from their makers; nothing when all are there."""
     said = tempfile.TemporaryFile("w+", errors="replace")
@@ -133,8 +153,9 @@ def fetch_models(still: Callable[[], None]) -> None:
 
 
 class Keeper:
-    def __init__(self):
+    def __init__(self, reserve: Reserve):
         self._model = None
+        self._reserve = reserve
 
     @property
     def loaded(self) -> bool:
@@ -147,12 +168,18 @@ class Keeper:
             self._model = load_model(paths, device=render.DEVICE)
             configure_low_vram_inference(self._model, InferenceConfig())
             full = False
-        except torch.cuda.OutOfMemoryError:
+        except RuntimeError as error:
+            if not _no_room(error):
+                raise
             full = True
         if full:  # only now: the error itself holds what was loaded so far
-            self.drop()
+            self._forget()
             raise link.Refused(link.MEMORY, "the card has no room for the model")
-        self.park()
+        self._unload()
+
+    def claim(self, job: Job) -> None:
+        """Room for one frame, or for the window a clip would like."""
+        self._hold(job, _frame_gb(job) if job.frames == 1 else _window_gb(job, job.window))
 
     def frame(self, job: Job, pixels: bytearray) -> bytes:
         answer: list = []
@@ -162,25 +189,34 @@ class Keeper:
                 self._run(job, 1, iter([({}, pixels)]), lambda _, key: answer.append(key), None, whole)
                 break
             except torch.cuda.OutOfMemoryError as error:
-                self.park()
+                self._unload()
                 if not whole:
                     raise link.Refused(link.MEMORY, "the card has no room for this frame") from error
         return answer[0]
 
     def clip(self, job: Job, frames: Iterator[tuple[dict, bytearray]], clip: Clip) -> None:
         window = max(plan.MIN_WINDOW, min(job.window, self._largest(job)))  # it tries even when the estimate says no
+        self._hold(job, _window_gb(job, window))
         clip.started(window)
+        after = _frame_gb(job)
         try:
             self._run(job, window, frames, clip.give, clip, False)
         except torch.cuda.OutOfMemoryError as error:
-            self.park()
+            self._unload()
+            after = _window_gb(job, job.window)  # the client may try again, and others make room until then
             raise link.Refused(link.MEMORY, "the card has no room for this clip") from error
+        finally:
+            self._hold(job, after)
 
     def estimate(self, job: Job) -> dict:
-        need = plan.need_gb(job.height, job.width, job.frames, job.window)
-        return {"need_gb": need, "free_gb": self._budget_gb(job), "window": self._largest(job)}
+        return {"need_gb": _window_gb(job, job.window), "free_gb": self._budget_gb(job), "window": self._largest(job)}
 
     def park(self) -> None:
+        self._reserve.withdraw()
+        self._unload()
+
+    def _unload(self) -> None:
+        """The model from the card into RAM; the room stays asked for, the next job may be a moment away."""
         if self._model is None:
             return
         for name in render.GROUPS:
@@ -189,6 +225,10 @@ class Keeper:
         torch.cuda.empty_cache()
 
     def drop(self) -> None:
+        self._reserve.withdraw()
+        self._forget()
+
+    def _forget(self) -> None:
         self._model = None
         gc.collect()
         torch.cuda.empty_cache()
@@ -203,9 +243,19 @@ class Keeper:
         finally:
             plates.loop = None  # they hold each other: a job that failed would stay on the card
 
+    def _hold(self, job: Job, need_gb: float) -> None:
+        """Must not touch the card: on a full one not even CUDA's context fits, and `mem_get_info` makes it."""
+        total = torch.cuda.get_device_properties(render.DEVICE).total_memory
+        self._reserve.hold(min(need_gb + plan.CONTEXT_GB, job.memory_share * total / plan.GIB), _card())
+
     def _budget_gb(self, job: Job) -> float:
         """What this process may use: free now or its own already, at most the client's share of the card."""
-        free, total = torch.cuda.mem_get_info()
+        try:
+            free, total = torch.cuda.mem_get_info()
+        except RuntimeError as error:
+            if not _no_room(error):
+                raise
+            return 0.0
         own = torch.cuda.memory_reserved()
         return min(free + own, job.memory_share * total) / plan.GIB
 
