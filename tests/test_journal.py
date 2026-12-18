@@ -5,7 +5,7 @@ import subprocess
 
 import journal
 import pytest
-from harness import PATIENCE_S, connect, socket_of, start, until
+from harness import PATIENCE_S, connect, socket_of, start_python as start, until
 
 
 @pytest.fixture

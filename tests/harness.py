@@ -19,6 +19,8 @@ HELLO = {"service": link.SERVICE_VERSION, "loop": 1, "commit": "c"}
 PATIENCE_S = 5
 QUIET_S = 0.3
 SERVE = Path(service.__file__).with_name("serve.py")
+BIN_ENV = "KLECKS_KEY_BIN"
+BIN = Path(os.environ.get(BIN_ENV) or Path(__file__).parents[1] / "target" / "release" / "klecks-key")
 
 
 def until(true) -> None:
@@ -47,7 +49,13 @@ def connect(path: Path, timeout: float = PATIENCE_S) -> link.Link:
 
 
 def start(tmp_path, *words, **how) -> subprocess.Popen:
-    """`serve.py` as a process in its own runtime folder."""
+    """The program (`klecks-key`, or `$KLECKS_KEY_BIN`) as a process in its own runtime folder."""
+    env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
+    return subprocess.Popen([BIN, *words], env=env, **how)
+
+
+def start_python(tmp_path, *words, **how) -> subprocess.Popen:
+    """`serve.py`, the Python service that is still there until the model is ported, in its own runtime folder."""
     env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
     return subprocess.Popen([sys.executable, SERVE, *words], env=env, **how)
 

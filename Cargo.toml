@@ -1,0 +1,10 @@
+[package]
+name = "klecks-key"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", default-features = false }
+serde_json = { version = "1", features = ["preserve_order", "unbounded_depth"] }
