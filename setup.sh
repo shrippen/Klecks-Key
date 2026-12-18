@@ -221,7 +221,9 @@ packages() {
 # From CorridorKey's own repository and the publishers it names, by its own script.
 fetch_models() {
     step models
-    "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
+    # online, also when the service asks: it keys with Hugging Face offline
+    env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE \
+        "$PYTHON" "$INSTALL/scripts/download_weights.py" --corridorkey_revision "$WEIGHTS"
 }
 
 models_only() {

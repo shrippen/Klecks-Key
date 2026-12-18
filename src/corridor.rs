@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Once;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet, PyTuple};
+use pyo3::types::{PyDict, PySet, PySlice, PyTuple};
 use pyo3_tch::PyTensor;
 use tch::Tensor;
 
@@ -189,9 +189,6 @@ fn autocast<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 }
 
 /// The interpreter and torch, once: the service starts them late, after its socket is open (seconds).
-///
-/// The interpreter is not the venv's own, so it does not read the venv's `.pth` files by itself; some packages
-/// need them (setuptools' shim brings `distutils`, which C-RADIO imports).
 pub fn start(install: &Path) -> Done<()> {
     static ONCE: Once = Once::new();
     let mut result = Ok(());
@@ -201,15 +198,41 @@ pub fn start(install: &Path) -> Done<()> {
             for name in OFFLINE {
                 environment.set_item(name, "1")?;
             }
-            let version = py.import("sys")?.getattr("version_info")?;
-            let (major, minor): (u8, u8) = (version.get_item(0)?.extract()?, version.get_item(1)?.extract()?);
-            let packages = install.join(format!(".venv/lib/python{major}.{minor}/site-packages"));
-            py.import("site")?.call_method1("addsitedir", (packages,))?;
+            venv_only(py, install)?;
             py.import("torch")?;
             Ok(())
         });
     });
     result
+}
+
+/// The interpreter's `major.minor`, as in the venv's `lib/python3.12`.
+fn version(py: Python<'_>) -> PyResult<String> {
+    let info = py.import("sys")?.getattr("version_info")?;
+    let (major, minor): (u8, u8) = (info.get_item(0)?.extract()?, info.get_item(1)?.extract()?);
+    Ok(format!("{major}.{minor}"))
+}
+
+/// Folders of packages that are not the venv's: the base interpreter's and the user's (`pip install --user`).
+fn foreign_sites(py: Python<'_>) -> PyResult<[String; 2]> {
+    let base: String = py.import("sys")?.getattr("base_prefix")?.extract()?;
+    let user: String = py.import("site")?.call_method0("getusersitepackages")?.extract()?;
+    Ok([format!("{base}/lib/python{}/site-packages", version(py)?), user])
+}
+
+/// The venv's packages only, as for its own Python. The interpreter is not the venv's own, so it neither reads the
+/// venv's `.pth` files by itself (setuptools' shim brings `distutils`, which C-RADIO imports) nor leaves out others.
+fn venv_only(py: Python<'_>, install: &Path) -> PyResult<()> {
+    let site = py.import("site")?;
+    site.setattr("ENABLE_USER_SITE", false)?;
+    let foreign = foreign_sites(py)?;
+    let path = py.import("sys")?.getattr("path")?;
+    let all: Vec<String> = path.extract()?;
+    let kept: Vec<String> = all.into_iter().filter(|entry| !foreign.contains(entry)).collect();
+    path.set_item(PySlice::full(py), kept)?;
+    let packages = install.join(format!(".venv/lib/python{}/site-packages", version(py)?));
+    site.call_method1("addsitedir", (packages,))?;
+    Ok(())
 }
 
 /// Loads the model onto the card, for low-VRAM use. A full card is `Fail::card_full`.
@@ -438,4 +461,32 @@ pub fn deterministic() -> Done<()> {
         py.import("torch")?.call_method1("use_deterministic_algorithms", (true,))?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::corridorkey;
+
+    /// Packages come from the venv, as for its own Python: once the base interpreter's site-packages and the user's
+    /// (`pip install --user`) came first, so other versions than setup's could key.
+    #[test]
+    fn packages_come_from_the_venv() {
+        let Some(install) = corridorkey() else {
+            eprintln!("skipped: no CorridorKey");
+            return;
+        };
+        start(&install).unwrap();
+        let venv = install.join(".venv").to_string_lossy().into_owned();
+        let (path, foreign, user) = with(|py| {
+            let path: Vec<String> = py.import("sys")?.getattr("path")?.extract()?;
+            let user = py.import("site")?.getattr("ENABLE_USER_SITE")?.is_truthy()?;
+            Ok((path, foreign_sites(py)?, user))
+        })
+        .unwrap();
+        let first = path.iter().position(|entry| entry.contains("site-packages")).unwrap();
+        assert!(path[first].starts_with(&venv), "{path:?}");
+        assert!(!path.iter().any(|entry| foreign.contains(entry)), "{path:?} {foreign:?}");
+        assert!(!user, "the user's site is off");
+    }
 }

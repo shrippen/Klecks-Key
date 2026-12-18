@@ -48,7 +48,8 @@ Each block uses only what its arrow points to.
         │  Keyer, Clip (the interface, defined in service.rs)
         ▼
  keeper.rs      the model, kept loaded ──► plan.rs    what fits the card        (fake.rs stands in its place)
-        │                          └───► reserve.rs    asks others for room
+        │                          ├───► reserve.rs    asks others for room
+        │                          └───► corridor.rs   loads the model, reads the card's memory
         ▼
  render.rs      the loop over one job ──► plan.rs    order and memory
         │

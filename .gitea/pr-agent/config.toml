@@ -31,7 +31,7 @@ Report only findings that matter:
 - Bugs: a concrete input or state and the wrong result or crash it gives.
   Name file and line.
 - Pixels: whatever changes the result of a clip raises LOOP_VERSION
-  (plan.py); pixels are linear Rec.709, the foreground neither
+  (src/plan.rs); pixels are linear Rec.709, the foreground neither
   premultiplied nor despilled.
 - Memory on the card and in RAM kept longer than its frames need; state
   of one job that reaches the next.

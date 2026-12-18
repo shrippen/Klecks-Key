@@ -345,8 +345,6 @@ impl Keyer for Keeper {
             if !fail.card_full() {
                 return Err(failed(&fail));
             }
-            // only now: the error itself held what was loaded so far
-            drop(fail);
             self.forget();
             return Err(Refused::new(link::MEMORY, "the card has no room for the model").into());
         }

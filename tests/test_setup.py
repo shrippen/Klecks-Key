@@ -189,6 +189,21 @@ def test_models_alone(place):
     assert not (place / "bin/klecks-key").exists()
 
 
+def test_models_are_fetched_online_from_an_offline_service(place, monkeypatch):
+    """The service keys with Hugging Face offline; its fetch inherited that, and every download failed."""
+    script = place / "ck/scripts/download_weights.py"
+    script.parent.mkdir()
+    script.write_text("")
+    python = place / "ck/.venv/bin/python"
+    python.write_text(PYTHON + f'echo "${{HF_HUB_OFFLINE:-}}${{TRANSFORMERS_OFFLINE:-}}" > {place}/offline\n')
+    (place / "ck/weights/corridorkey_v2.safetensors").unlink()
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    done = _setup(place, "--models")
+    assert done.returncode == 0, done.stderr
+    assert (place / "offline").read_text() == "\n"
+
+
 def test_room_for_what_is_missing_only(place):
     """After a download that was cut short, the rest must not need the room of all."""
     tool = place / "tools/df"
