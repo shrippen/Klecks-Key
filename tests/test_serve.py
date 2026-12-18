@@ -1,10 +1,11 @@
-"""The whole program: `serve.py` as a process with the stand-in keyer (`--fake`), no card."""
+"""The whole program: `klecks-key --fake` as a process with the stand-in keyer, no card."""
 
 import os
 import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 import link
 from harness import PATIENCE_S, SERVE, connect, head, socket_of, start
@@ -36,3 +37,26 @@ def test_service_as_a_process(tmp_path):
     finally:
         proc.terminate()
         proc.wait()
+
+
+def test_the_stand_in_leaves_the_log_alone(tmp_path, monkeypatch):
+    """Twin of the journal test: with `--fake` the log goes to stderr only."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    proc = start(tmp_path, "--fake")
+    try:
+        socket_of(tmp_path)
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(1)
+    finally:
+        proc.terminate()
+        proc.wait()
+    assert not (tmp_path / "state").exists()
+
+
+def test_the_model_keyer_is_not_ported_yet(tmp_path):
+    """Until the next PR the program says so and leaves, instead of listening without a model."""
+    proc = start(tmp_path, stderr=subprocess.PIPE)
+    error = proc.communicate(timeout=PATIENCE_S)[1]
+    assert proc.returncode == 2
+    assert b"not ported yet; use --fake" in error
+    assert not (tmp_path / "klecks-key").exists()
