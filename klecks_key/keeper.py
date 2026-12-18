@@ -123,7 +123,10 @@ def _no_room(error: RuntimeError) -> bool:
 
 
 def _frame_gb(job: Job) -> float:
-    return plan.frame_least_gb(job.height, job.width)
+    """A frame asks for room for the whole model: one group at a time costs seconds a frame, so others make room."""
+    if job.low_memory:
+        return plan.frame_least_gb(job.height, job.width)
+    return plan.frame_need_gb(job.height, job.width)
 
 
 def _window_gb(job: Job, window: int) -> float:

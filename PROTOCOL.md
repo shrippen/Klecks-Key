@@ -135,7 +135,7 @@ holds `$XDG_RUNTIME_DIR/klecks-key/reserve` locked (flock, exclusive). It is emp
 
 - The MiB include what the process already occupies (NVML tells): the rest should stay free.
 - Who gets the lock (shared, without waiting) reads a file of a service that is gone: it asks nothing.
-- The need is that of the job: one frame, or a clip's window. It stays between jobs, so the next frame finds its room
+- The need is that of the job: one frame with the whole model on the card (one model part at a time with `low_memory`), or a clip's window. It stays between jobs, so the next frame finds its room
   (after a clip that ran, the room of one frame); after 5 minutes without one, and with `release` or `park`, it is withdrawn.
 - Others may make room only a moment later. A clip on a full card may get a small window or be refused with `memory`; a
   second try finds more. An estimate asks for nothing.
