@@ -241,7 +241,7 @@ except link.Refused as error:
 found["refused"] = held == [round(plan.need_gb(90, 120, job.frames, job.window), 3)] * 2
 held.clear()
 served(Echo).clip(job, iter([({}, bytearray(plate.tobytes()))]), clip)
-found["held"] = held == [round(need, 3) for need in (plan.need_gb(90, 120, job.frames, job.window), plan.frame_least_gb(90, 120))]
+found["held"] = held == [round(need, 3) for need in (plan.need_gb(90, 120, job.frames, job.window), plan.frame_need_gb(90, 120))]
 print(json.dumps(found))
 """
 
@@ -314,8 +314,9 @@ keeper.torch.cuda.get_device_properties = lambda device: SimpleNamespace(
 keeper.fetch_models = lambda still: None
 made = keeper.Keeper(SimpleNamespace(hold=lambda gib, card: said.append([round(gib, 3), card]), withdraw=lambda: None))
 made.claim(link.Job(1080, 1920))
+made.claim(link.Job(1080, 1920, low_memory=True))
 made.claim(link.Job(1080, 1920, 200, 8))
-wanted = [plan.frame_least_gb(1080, 1920), plan.need_gb(1080, 1920, 200, 8)]
+wanted = [plan.frame_need_gb(1080, 1920), plan.frame_least_gb(1080, 1920), plan.need_gb(1080, 1920, 200, 8)]
 try:
     made.load(lambda: None)
 except link.Refused as error:
