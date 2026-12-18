@@ -28,9 +28,9 @@ interpreter embedded in the process (`corridor.rs`), and the tensors are shared 
 | `src/corridor.rs` | The only door to Python: loads CorridorKey's model, runs its groups and borrows its helpers (colour views, foundation inputs, the render of a result), with tensors handed over without a copy. |
 | `src/plan.rs` | The loop's order (windows, cycles) and what a window needs on the card, as plain arithmetic; `LOOP_VERSION`. |
 | `src/fake.rs`, `klecks_key/example.py` | For writing a client: a keyer without model or card (`klecks-key --fake`), and a whole client in 30 lines. |
-| `build.rs` | Links the Python and libtorch of the installation `setup.sh` made. |
+| `Cargo.toml`, `Cargo.lock`, `build.rs` | The build: the crates and their versions; `build.rs` links the Python and libtorch of the installation `setup.sh` made. |
 | `setup.sh`, `setup/` | The installation outside the repository: CorridorKey at the commit measured with, the weights, its Python with pinned packages, one patch, the build of this program, the starter `~/.local/bin/klecks-key`. |
-| `tests/` | `test_serve.py`, `test_setup.py`: the program and the installation from outside, as a client sees them. Everything else is tested in Rust, beside its code. |
+| `tests/` | `test_serve.py`, `test_setup.py`: the program and the installation from outside, as a client sees them. Everything else is tested in Rust, beside its code; `src/testing.rs` holds what those tests share. |
 | `README.md`, `NOTICE.md`, `LICENSE` | For whoever gets the repository: needs, setup, what the licence asks. |
 
 ## Layers

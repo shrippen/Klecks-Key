@@ -218,31 +218,34 @@ fn last_chars(text: &str, limit: usize) -> String {
     text.chars().skip(count.saturating_sub(limit)).collect()
 }
 
+/// Python's `repr` of a string: `'it'`, or `"it's"` when only that quote is in it.
+fn repr_text(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for letter in text.chars() {
+        match letter {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if other == quote => out.extend(['\\', other]),
+            other => out.push(other),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 /// Python's `repr` of what a client sent as its question, for the text of a refusal.
 fn repr(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => "None".into(),
         Some(Value::Bool(flag)) => if *flag { "True" } else { "False" }.into(),
-        Some(Value::String(text)) => {
-            let quote = if text.contains('\'') && !text.contains('"') {
-                '"'
-            } else {
-                '\''
-            };
-            let mut out = String::from(quote);
-            for letter in text.chars() {
-                match letter {
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    other if other == quote => out.extend(['\\', other]),
-                    other => out.push(other),
-                }
-            }
-            out.push(quote);
-            out
-        }
+        Some(Value::String(text)) => repr_text(text),
         Some(Value::Array(items)) => {
             let items: Vec<String> = items.iter().map(|item| repr(Some(item))).collect();
             format!("[{}]", items.join(", "))
@@ -616,9 +619,10 @@ impl Service {
         if !Self::may_use(state) {
             return Err((link::HELD, HELD_TEXT.into()));
         }
-        self.keyer
-            .estimate(task.job())
-            .map_err(|error| self.why(error))
+        // a panic is a keyer that failed, as in a job: caught here, before it poisons `turn`
+        let found = catch_unwind(AssertUnwindSafe(|| self.keyer.estimate(task.job())));
+        let found = found.unwrap_or_else(|panic| Err(Fault::Failed(panic_text(panic))));
+        found.map_err(|error| self.why(error))
     }
 
     fn leave(&self, client: &Arc<Link>) {

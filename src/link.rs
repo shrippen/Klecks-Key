@@ -19,6 +19,8 @@ const SIZES_BYTES: usize = HEAD_SIZE_BYTES + 8;
 /// A client that takes nothing for this long is gone.
 pub const SEND_WAIT_S: f64 = 60.0;
 const HEAD_LIMIT: u64 = 1 << 16;
+/// Levels of nesting a head may have; deeper ones end their connection. Python stops near 1000 too.
+const MAX_DEPTH: usize = 1000;
 const PIXELS_LIMIT: u64 = 1 << 31;
 const MICROS: f64 = 1e6;
 
@@ -408,8 +410,35 @@ fn quote_specials(text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The head as an object. Nesting has no limit but the head's 64 KiB, as in Python's parser (which stops near 1000).
+/// How deep the head's arrays and objects go, strings left out: `{"a": [[1]]}` is 3.
+fn depth(text: &[u8]) -> usize {
+    let (mut level, mut deepest, mut inside, mut escaped) = (0usize, 0usize, false, false);
+    for &byte in text {
+        if inside {
+            // in a string: only its end counts, an escaped quote is none
+            inside = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+            continue;
+        }
+        match byte {
+            b'"' => inside = true,
+            b'[' | b'{' => {
+                level += 1;
+                deepest = deepest.max(level);
+            }
+            b']' | b'}' => level = level.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// The head as an object. Deeper than MAX_DEPTH it is no JSON: the parser recurses, a deeper one would overflow the
+/// thread's stack and abort the whole service.
 fn parse_head(text: &[u8]) -> io::Result<Head> {
+    if depth(text) >= MAX_DEPTH {
+        return Err(broken("a head that is no JSON"));
+    }
     let mut parser = serde_json::Deserializer::from_slice(text);
     parser.disable_recursion_limit();
     let parsed = Value::deserialize(&mut parser).and_then(|value| parser.end().map(|()| value));
@@ -435,6 +464,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A head nested as deep as 64 KiB allow ends only its connection: it once overflowed the thread's stack and
+    /// aborted the whole service (SIGABRT). Python stops near 1000 levels.
+    #[test]
+    fn too_deep_a_head_is_no_json() {
+        let deep = |levels: usize| format!("{{\"ask\": {}{}}}", "[".repeat(levels), "]".repeat(levels));
+        let full = deep((HEAD_LIMIT as usize - 20) / 2);
+        let error = parse_head(full.as_bytes()).unwrap_err();
+        assert_eq!(error.to_string(), "a head that is no JSON");
+        assert!(parse_head(deep(MAX_DEPTH).as_bytes()).is_err());
+        assert!(parse_head(deep(900).as_bytes()).is_ok());
+    }
 
     fn head(value: Value) -> Head {
         match value {

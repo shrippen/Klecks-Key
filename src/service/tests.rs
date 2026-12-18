@@ -718,3 +718,18 @@ fn estimate_that_fails_is_answered() {
     say(&client, estimate());
     assert_eq!(head(&client)["reason"], "failed");
 }
+
+#[test]
+fn estimate_that_panics_is_answered() {
+    // A keyer's panic in an estimate once ended the connection's thread without an answer and without leaving: the
+    // service then counted the client for ever and never ended.
+    let running = Running::new();
+    running.keyer.over.lock().unwrap().estimate = Some(Arc::new(|_| panic!("the card is gone")));
+    let client = running.client();
+    say(&client, estimate());
+    let said = head(&client);
+    assert_eq!(said["reason"], "failed");
+    assert!(said["text"].as_str().unwrap().contains("the card is gone"));
+    say(&client, estimate());
+    assert_eq!(head(&client)["reason"], "failed", "the service still answers");
+}

@@ -48,8 +48,10 @@ its outcome, errors with their trace. No pictures, about 3 MB at most, nothing i
 ## Tests
 
 ```sh
+cargo build --release && cargo test --release
 uv run --no-project --python 3.12 --with pytest --with numpy pytest
 ```
 
-Tests that need CorridorKey run in its own Python and skip themselves when it is not set up. `tests/test_card.py` runs
+The Rust tests cover the service; `tests/test_serve.py` starts the built program (`target/release/klecks-key`, or
+`$KLECKS_KEY_BIN`) and speaks to it as a client. Tests that need CorridorKey run in its own Python and skip themselves when it is not set up. `tests/test_card.py` runs
 the model (three minutes, 10 GB free on the card) and skips itself when there is less room.

@@ -241,17 +241,13 @@ fn pixels_of_another_size_are_refused() {
     assert_eq!(head(&client)["text"], "6 bytes of pixels instead of 8");
 }
 
-#[test]
-fn defaults_are_those_of_the_protocol() {
-    // PROTOCOL.md names each field's default in its tables.
+/// The fields of PROTOCOL.md's tables that have a default (`false` or a number), with it.
+fn protocol_defaults() -> Vec<(String, String)> {
     let text =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("PROTOCOL.md")).unwrap();
     let mut said = Vec::new();
     for line in text.lines() {
-        let Some(row) = line.strip_prefix("| `") else {
-            continue;
-        };
-        let Some((name, rest)) = row.split_once("` | ") else {
+        let Some((name, rest)) = line.strip_prefix("| `").and_then(|row| row.split_once("` | ")) else {
             continue;
         };
         let default = rest.split(" |").next().unwrap_or_default();
@@ -261,17 +257,29 @@ fn defaults_are_those_of_the_protocol() {
             said.push((name.to_string(), default.to_string()));
         }
     }
+    said
+}
+
+/// What a job read from a bare frame has for the field `name`.
+fn job_default(job: &Job, name: &str) -> String {
+    match name {
+        "hint" => job.hint.to_string(),
+        "low_memory" => job.low_memory.to_string(),
+        "hint_strength" => job.hint_strength.to_string(),
+        "carry_strength" => job.carry_strength.to_string(),
+        "memory_share" => job.memory_share.to_string(),
+        other => panic!("{other} has a default in PROTOCOL.md and none here"),
+    }
+}
+
+#[test]
+fn defaults_are_those_of_the_protocol() {
+    // PROTOCOL.md names each field's default in its tables.
+    let said = protocol_defaults();
     let job = Job::read(&obj(json!({"ask": "frame", "height": 1, "width": 1}))).unwrap();
     assert_eq!(said.len(), 5);
     for (name, default) in said {
-        let found = match name.as_str() {
-            "hint" => job.hint.to_string(),
-            "low_memory" => job.low_memory.to_string(),
-            "hint_strength" => job.hint_strength.to_string(),
-            "carry_strength" => job.carry_strength.to_string(),
-            "memory_share" => job.memory_share.to_string(),
-            other => panic!("{other} has a default in PROTOCOL.md and none here"),
-        };
+        let found = job_default(&job, &name);
         let same = if default == "false" {
             found == default
         } else {
