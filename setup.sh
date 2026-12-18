@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Sets up klecks-key: CorridorKey 2.0 from its makers, at the version this repository was measured with, and the
-# starter. May be run again: what is there and right stays. Takes about 11 GB and, the first time, the network.
+# Sets up klecks-key: CorridorKey 2.0 from its makers, at the version this repository was measured with, the program
+# built against its Python and libtorch, and the starter. May be run again: what is there and right stays. Takes about 11 GB and, the first time, the network.
 #
 #   ./setup.sh           set up
 #   ./setup.sh --check   only say whether everything is in place (exit 1 when not)
 #   ./setup.sh --models  only the models that are missing; the service asks for this before it loads them
 #
 # May be stopped at any time; the next run goes on from there. Each part it fetches is announced on a line
-# "klecks-key: step corridorkey|packages|models" for a program that shows how far it is.
+# "klecks-key: step corridorkey|packages|models|program" for a program that shows how far it is.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL="$(realpath -m "${CORRIDORKEY_DIR:-$HOME/.local/share/klecks/corridorkey}")"
 STARTER="$(realpath -ms "${KLECKS_KEY_STARTER:-$HOME/.local/bin/klecks-key}")"
+PROGRAM="$HERE/target/release/klecks-key"
 
 SOURCE=https://github.com/nikopueringer/CorridorKey2.0
 COMMIT=485f5e9ab759ead6138cc990776184b59d6ea971
@@ -130,12 +131,17 @@ models_gb() {
     echo $(( (mb + 1023) / 1024 ))
 }
 
+# The program embeds CorridorKey's Python: it needs that interpreter's home (not the venv's: the venv only names it)
+# and CorridorKey's code; the program adds the venv's packages itself.
 starter_text() {
     cat <<END
 #!/bin/sh
 # $STARTER_MARK; written by $HERE/setup.sh
 export CORRIDORKEY_DIR="$INSTALL"
-exec "$PYTHON" "$HERE/klecks_key/serve.py" "\$@"
+home="\$(sed -n 's/^home = //p' "$INSTALL/.venv/pyvenv.cfg")"
+export PYTHONHOME="\$(dirname "\$home")"
+export PYTHONPATH="$INSTALL"
+exec "$PROGRAM" "\$@"
 END
 }
 
@@ -155,6 +161,7 @@ missing() {
     fi
     packages_missing
     models_missing
+    [ -x "$PROGRAM" ] || echo "the program $PROGRAM"
     starter_right || echo "the starter $STARTER"
 }
 
@@ -226,6 +233,19 @@ models_only() {
     fetch_models
 }
 
+# The program, against the Python and libtorch of the installation; cargo keeps what is up to date.
+program() {
+    step program
+    command -v cargo >/dev/null || fail "needs cargo (Rust)"
+    local low=()
+    command -v nice >/dev/null && low+=(nice -n 19)
+    command -v ionice >/dev/null && low+=(ionice -c3)
+    PATH="$INSTALL/.venv/bin:$PATH" CORRIDORKEY_DIR="$INSTALL" PYO3_PYTHON="$PYTHON" \
+        LIBTORCH_USE_PYTORCH=1 LIBTORCH_BYPASS_VERSION_CHECK=1 \
+        "${low[@]}" cargo build --release --manifest-path "$HERE/Cargo.toml" >&2
+    [ -x "$PROGRAM" ] || fail "the build made no $PROGRAM"
+}
+
 starter() {
     mkdir -p "$(dirname "$STARTER")"
     starter_text > "$STARTER.klecks-key-part"
@@ -260,5 +280,6 @@ room $(( (${#no_packages} > 0) * PACKAGES_GB + $(models_gb "$no_models") ))
 fetch
 [ -z "$no_packages" ] || packages
 [ -z "$no_models" ] || fetch_models
+program
 starter
 check

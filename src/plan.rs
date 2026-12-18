@@ -11,20 +11,17 @@
 //!
 //! A window that reaches past the cycle waits for the next one, with the views and features of its frames.
 
-// keeper.rs and render.rs use all but `LOOP_VERSION` next; until then only the tests call them.
-#![allow(dead_code)]
-
 /// The model's shape is a multiple of this, the picture padded.
 const QUANTUM: usize = 128;
 /// RVM runs over at most this many frames at a time.
-const RVM_STEP: usize = 8;
-const FOUNDATION_STEP: usize = 4;
+pub(crate) const RVM_STEP: usize = 8;
+pub(crate) const FOUNDATION_STEP: usize = 4;
 /// Raise it when a change of the loop changes the pixels: a keying of an older loop is not resumed.
 pub const LOOP_VERSION: u32 = 2;
 /// About; the cycle is the next multiple of what Hann windows and RVM steps need.
 const CYCLE_FRAMES: usize = 96;
 /// Frames the model sees together.
-const MIN_WINDOW: usize = 2;
+pub(crate) const MIN_WINDOW: usize = 2;
 const MAX_WINDOW: usize = 80;
 /// The groups together, beside what the largest of them needs to work.
 const MODEL_GB: f64 = 5.5;
@@ -45,7 +42,7 @@ const PEAK_GB: [(f64, [f64; 7]); 4] = [
 const MARGIN_SCALE: f64 = 1.1;
 const MARGIN_GB: f64 = 0.3;
 /// What CUDA and torch hold beside the tensors, measured on a 3090.
-const CONTEXT_GB: f64 = 0.6;
+pub(crate) const CONTEXT_GB: f64 = 0.6;
 
 /// Hann window `index` over frames `first` to `end` (end excluded); after it, frames below `final_` are done.
 #[derive(Clone, Copy, Debug, PartialEq)]

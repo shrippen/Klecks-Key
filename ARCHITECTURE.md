@@ -118,8 +118,4 @@ to continue a clip later keeps `loop` and `commit` of the hello with its result.
 
 ## Known deviations
 
-- The port to Rust is under way (owner, 18.12.2026: in few PRs, the service may not work in between). The keyer with
-  the model is still Python: `klecks_key/` (`serve.py`, `service.py`, `keeper.py`, `render.py` and the rest) and its
-  tests, started by `setup.sh`'s starter; the Rust program has only the keyer of `--fake` so far. `keeper.rs`,
-  `render.rs`, `corridor.rs` and `build.rs` do not exist yet. The
-  next PR ports them and deletes `klecks_key/` but `example.py`.
+None.

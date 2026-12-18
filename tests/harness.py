@@ -1,26 +1,20 @@
-"""What the tests of the service share: starting it, connecting, and waiting for what it is doing.
+"""What the tests of the program share: starting it, and a client that speaks `PROTOCOL.md`."""
 
-The only file that reads the service's inner state (`_running`, `_waiting`, `_releasing`);
-an inner change of the service meets only this file.
-"""
-
+import json
 import os
+import re
 import socket
+import struct
 import subprocess
-import sys
-import threading
 import time
 from pathlib import Path
 
-import link
-import service
-
-HELLO = {"service": link.SERVICE_VERSION, "loop": 1, "commit": "c"}
+REPO = Path(__file__).parents[1]
+SERVICE_VERSION = int(re.search(r"SERVICE_VERSION: u32 = (\d+)", (REPO / "src/link.rs").read_text())[1])
 PATIENCE_S = 5
-QUIET_S = 0.3
-SERVE = Path(service.__file__).with_name("serve.py")
 BIN_ENV = "KLECKS_KEY_BIN"
-BIN = Path(os.environ.get(BIN_ENV) or Path(__file__).parents[1] / "target" / "release" / "klecks-key")
+BIN = Path(os.environ.get(BIN_ENV) or REPO / "target/release/klecks-key")
+SIZES = struct.Struct("<IQ")
 
 
 def until(true) -> None:
@@ -30,34 +24,48 @@ def until(true) -> None:
         time.sleep(0.01)
 
 
-def head(client) -> dict:
+class Link:
+    """One connection, as a client writes it (`example.py` has the same in a few lines)."""
+
+    def __init__(self, sock: socket.socket):
+        self._sock = sock
+        self._stream = sock.makefile("rb")
+
+    def send(self, head: dict, pixels: bytes = b"") -> None:
+        text = json.dumps(head).encode()
+        self._sock.sendall(SIZES.pack(len(text), len(pixels)) + text + pixels)
+
+    def receive(self) -> tuple[dict, bytes]:
+        head, pixels = SIZES.unpack(self._stream.read(SIZES.size))
+        return json.loads(self._stream.read(head)), self._stream.read(pixels)
+
+    def close(self) -> None:
+        self._stream.close()
+        self._sock.close()
+
+
+def head(client: Link) -> dict:
     return client.receive()[0]
 
 
-def answer(client) -> tuple[dict, bytearray]:
+def answer(client: Link) -> tuple[dict, bytes]:
     """The next one that is not the notice of a load."""
     found = client.receive()
     return client.receive() if found[0]["status"] == "loading" else found
 
 
-def connect(path: Path, timeout: float = PATIENCE_S) -> link.Link:
+def connect(path: Path, timeout: float = PATIENCE_S) -> Link:
     """As a program does: over the socket, with the greeting still to read."""
     sock = socket.socket(socket.AF_UNIX)
     sock.settimeout(timeout)
     sock.connect(str(path))
-    return link.Link(sock)
+    return Link(sock)
 
 
-def start(tmp_path, *words, **how) -> subprocess.Popen:
+def start(tmp_path, *words, env: dict | None = None, **how) -> subprocess.Popen:
     """The program (`klecks-key`, or `$KLECKS_KEY_BIN`) as a process in its own runtime folder."""
-    env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
+    env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)} | (env or {})
     return subprocess.Popen([BIN, *words], env=env, **how)
-
-
-def start_python(tmp_path, *words, **how) -> subprocess.Popen:
-    """`serve.py`, the Python service that is still there until the model is ported, in its own runtime folder."""
-    env = os.environ | {"XDG_RUNTIME_DIR": str(tmp_path), "CORRIDORKEY_DIR": str(tmp_path)}
-    return subprocess.Popen([sys.executable, SERVE, *words], env=env, **how)
 
 
 def socket_of(tmp_path) -> Path:
@@ -65,99 +73,3 @@ def socket_of(tmp_path) -> Path:
     path = tmp_path / "klecks-key" / "key.sock"
     until(path.exists)
     return path
-
-
-class FakeKeyer:
-    """Answers a frame with its own pixels, and notes their first byte; `gate` closed holds the work."""
-
-    def __init__(self):
-        self.gate = threading.Event()
-        self.gate.set()
-        self.began = threading.Event()
-        self.log: list[str] = []
-        self.loaded = False
-        self.claimed: list[int] = []
-
-    def _wait(self, check) -> None:
-        self.loaded = True
-        self.began.set()
-        while not self.gate.wait(0.01):
-            check()
-
-    def load(self, still):
-        self.loaded = True
-
-    def claim(self, job):
-        self.claimed.append(job.width)
-
-    def frame(self, job, pixels):
-        self._wait(lambda: None)
-        self.log.append(f"frame {pixels[0]}")
-        return bytes(pixels)
-
-    def clip(self, job, frames, clip):
-        self.loaded = True
-        clip.started(job.window)
-        for head, pixels in frames:
-            self._wait(clip.check)
-            clip.give(head["plate"], pixels)
-
-    def estimate(self, job):
-        return {"need_gb": 1.0, "free_gb": 2.0, "window": job.window}
-
-    def park(self):
-        self.log.append("park")
-
-    def drop(self):
-        self.log.append("drop")
-        self.loaded = False
-
-
-class Running:
-    def __init__(self, path: Path, **times):
-        self.keyer = FakeKeyer()
-        self.path = path
-        self.listener = socket.socket(socket.AF_UNIX)
-        self.listener.bind(str(path))
-        self.listener.listen()
-        self.lock = path.with_name("card.lock")
-        self.service = service.Service(self.keyer, HELLO, service.CardLock(self.lock), **{"quiet": QUIET_S, **times})
-        self.thread = threading.Thread(target=self.service.run, args=(self.listener,), daemon=True)
-        self.thread.start()
-
-    def client(self) -> link.Link:
-        client = connect(self.path)
-        assert client.receive()[0] == HELLO
-        return client
-
-    def wait_waiting(self, count: int) -> None:
-        until(lambda: len(self.service._waiting) == count)
-
-    def wait_idle(self) -> None:
-        until(lambda: self.service._running is None)
-
-    def wait_stopped(self) -> None:
-        until(lambda: self.service._running.ended)
-
-    def wait_releasing(self, releasing: bool = True) -> None:
-        until(lambda: bool(self.service._releasing) == releasing)
-
-    def wait_plates(self, count: int) -> None:
-        """The running clip holds `count` plates not yet keyed."""
-        until(lambda: self.service._running.frames.qsize() == count)
-
-    def wait_plates_full(self) -> None:
-        until(lambda: self.service._running is not None and self.service._running.frames.full())
-
-    def wait_clip_backed_up(self) -> None:
-        """A clip, running or waiting, whose plates fill the queue."""
-        until(lambda: any(task is not None and task.frames.full() for task in self._tasks()))
-
-    def wait_no_clip(self) -> None:
-        until(lambda: not any(task is not None and task.is_clip for task in self._tasks()))
-
-    def running_job(self):
-        return self.service._running
-
-    def _tasks(self) -> tuple:
-        return (self.service._running, *self.service._waiting)

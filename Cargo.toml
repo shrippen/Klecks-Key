@@ -7,4 +7,7 @@ publish = false
 [dependencies]
 libc = "0.2"
 serde = { version = "1", default-features = false }
+tch = "0.27"
+pyo3-tch = "0.27"
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 serde_json = { version = "1", features = ["preserve_order", "unbounded_depth"] }
