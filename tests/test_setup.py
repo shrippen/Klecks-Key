@@ -27,6 +27,17 @@ END
 fi
 """
 
+# Stands for cargo: notes what it was asked and under which environment, and "builds" the program.
+CARGO = """#!/usr/bin/env bash
+echo "$* | $CORRIDORKEY_DIR | $LIBTORCH_USE_PYTORCH $LIBTORCH_BYPASS_VERSION_CHECK | $PYO3_PYTHON | ${PATH%%:*}" >> "$(dirname "$0")/built"
+args="$*"
+manifest="${args#*--manifest-path }"
+program="$(dirname "$manifest")/target/release/klecks-key"
+mkdir -p "$(dirname "$program")"
+echo built > "$program"
+chmod +x "$program"
+"""
+
 
 def _git(folder: Path, *args: str) -> str:
     cmd = ["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", *args]
@@ -55,6 +66,14 @@ def place(tmp_path):
     script = re.sub(r"^WEIGHTS=\S+", f"WEIGHTS={WEIGHTS}", script, flags=re.M)
     (repo / "setup.sh").write_text(script)
     (repo / "setup.sh").chmod(0o755)
+    (repo / "Cargo.toml").write_text("")
+    (repo / "target/release").mkdir(parents=True)
+    (repo / "target/release/klecks-key").write_text("built")
+    (repo / "target/release/klecks-key").chmod(0o755)
+    cargo = tmp_path / "tools/cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(CARGO)
+    cargo.chmod(0o755)
 
     parts = re.search(r"^PARTS=\(.*?^\)", script, re.S | re.M)[0]
     for part in re.findall(r'^ +"(\S+) \d+"$', parts, re.M):
@@ -73,7 +92,7 @@ def place(tmp_path):
 
 
 def _setup(place: Path, *args: str, install: str | None = None, command: tuple = ("./setup.sh",)) -> subprocess.CompletedProcess:
-    env = {**os.environ, "CORRIDORKEY_DIR": install or str(place / "ck"), "KLECKS_KEY_STARTER": str(place / "bin/klecks-key")}
+    env = {**os.environ, "PATH": f"{place}/tools:{os.environ['PATH']}", "CORRIDORKEY_DIR": install or str(place / "ck"), "KLECKS_KEY_STARTER": str(place / "bin/klecks-key")}
     return subprocess.run([*command, *args], cwd=place / "repo", env=env, capture_output=True, text=True, timeout=60)
 
 
@@ -82,7 +101,7 @@ def test_a_complete_installation_only_gets_its_starter(place):
 
     assert IN_PLACE in _setup(place).stdout
     assert IN_PLACE in _setup(place, "--check").stdout
-    assert str(place / "repo/klecks_key/serve.py") in (place / "bin/klecks-key").read_text()
+    assert f'exec "{place}/repo/target/release/klecks-key"' in (place / "bin/klecks-key").read_text()
 
 
 def test_an_unpatched_checkout_gets_the_patch(place):
@@ -128,7 +147,7 @@ def test_runs_through_bash_and_with_a_relative_folder(place):
     done = _setup(place, install="ck", command=("bash", "setup.sh"))
 
     assert done.returncode == 0, done.stderr
-    assert f'"{place}/repo/ck/.venv/bin/python"' in (place / "bin/klecks-key").read_text()
+    assert f'PYTHONPATH="{place}/repo/ck"' in (place / "bin/klecks-key").read_text()
 
 
 def test_a_foreign_starter_stays(place):
@@ -150,7 +169,7 @@ def test_a_starter_of_a_moved_repository_is_made_again(place):
 
     assert _setup(place, "--check", command=(str(place / "new/setup.sh"),)).returncode == 1
     assert _setup(place, command=(str(place / "new/setup.sh"),)).returncode == 0
-    assert str(place / "new/klecks_key/serve.py") in (place / "bin/klecks-key").read_text()
+    assert str(place / "new/target/release/klecks-key") in (place / "bin/klecks-key").read_text()
 
 
 def test_models_alone(place):
@@ -170,10 +189,25 @@ def test_models_alone(place):
     assert not (place / "bin/klecks-key").exists()
 
 
+def test_models_are_fetched_online_from_an_offline_service(place, monkeypatch):
+    """The service keys with Hugging Face offline; its fetch inherited that, and every download failed."""
+    script = place / "ck/scripts/download_weights.py"
+    script.parent.mkdir()
+    script.write_text("")
+    python = place / "ck/.venv/bin/python"
+    python.write_text(PYTHON + f'echo "${{HF_HUB_OFFLINE:-}}${{TRANSFORMERS_OFFLINE:-}}" > {place}/offline\n')
+    (place / "ck/weights/corridorkey_v2.safetensors").unlink()
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    done = _setup(place, "--models")
+    assert done.returncode == 0, done.stderr
+    assert (place / "offline").read_text() == "\n"
+
+
 def test_room_for_what_is_missing_only(place):
     """After a download that was cut short, the rest must not need the room of all."""
     tool = place / "tools/df"
-    tool.parent.mkdir()
+    tool.parent.mkdir(exist_ok=True)
     tool.write_text("#!/bin/sh\necho Avail\necho 1G\n")
     tool.chmod(0o755)
     (place / "ck/scripts").mkdir()
@@ -255,8 +289,8 @@ def test_a_pip_cut_off_is_made_again(place):
     (site / "pip").mkdir()
     (site / "pip/__main__.py").write_text("raise SystemExit(0)")
     tools = place / "tools"
-    tools.mkdir()
-    for name in ("bash", "env", "git", "realpath", "dirname", "grep", "cut", "df", "tail", "head", "tr", "cat", "rm", "basename", "mkdir"):
+    tools.mkdir(exist_ok=True)
+    for name in ("bash", "env", "git", "realpath", "dirname", "grep", "cut", "df", "tail", "head", "tr", "cat", "rm", "basename", "mkdir", "chmod"):
         (tools / name).symlink_to(shutil.which(name))
     (tools / "python3.12").write_text(f'#!/bin/sh\necho "$@" >> {place}/asked\nexit 1\n')
     (tools / "python3.12").chmod(0o755)
@@ -282,3 +316,27 @@ def test_a_cut_off_clone_is_fetched_anew(place):
     assert (place / "ck/corridorkey/blocks.py").read_text() == PATCHED
     assert not half.exists() and not (place / "ck/file").exists()
     assert (others / "file").exists()
+
+
+def test_the_program_is_built_against_the_installations_python_and_libtorch(place):
+    program = place / "repo/target/release/klecks-key"
+    program.unlink()
+    assert f"missing: the program {program}, the starter" in _setup(place, "--check").stderr
+
+    assert _setup(place).returncode == 0
+    built = (place / "tools/built").read_text().splitlines()
+    manifest = place / "repo/Cargo.toml"
+    ck = place / "ck"
+    assert built == [f"build --release --manifest-path {manifest} | {ck} | 1 1 | {ck}/.venv/bin/python | {ck}/.venv/bin"]
+    assert program.exists()
+
+
+def test_the_starter_gives_the_program_its_python(place):
+    assert _setup(place).returncode == 0
+    (place / "ck/.venv/pyvenv.cfg").write_text("home = /opt/python/bin\nversion = 3.12\n")
+    program = place / "repo/target/release/klecks-key"
+    program.write_text('#!/bin/sh\necho "$PYTHONHOME|$PYTHONPATH|$CORRIDORKEY_DIR|$*"\n')
+
+    done = subprocess.run([place / "bin/klecks-key", "--fake"], capture_output=True, text=True)
+    ck = place / "ck"
+    assert done.stdout == f"/opt/python|{ck}|{ck}|--fake\n"

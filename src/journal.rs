@@ -42,8 +42,7 @@ impl Level {
 pub enum OnStderr {
     /// For a person at a terminal.
     All,
-    // The model keyer (next PR) logs to the file and says only errors on stderr.
-    #[allow(dead_code)]
+    /// The service with the model: its jobs are in the file only.
     Errors,
 }
 
@@ -173,8 +172,6 @@ impl Log {
     }
 
     /// Only the one service that runs may call this: two writers would break the turn of the files.
-    // The model keyer (next PR) logs to the file.
-    #[allow(dead_code)]
     pub fn to_file(&self) {
         self.to_file_at(&path(), SIZE_LIMIT);
     }

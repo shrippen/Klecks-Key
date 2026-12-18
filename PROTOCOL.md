@@ -1,7 +1,7 @@
 # The keying service's protocol, version 1
 
 A process per user keeps CorridorKey 2.0 loaded and keys for every program of that user. Constants and framing:
-`klecks_key/link.py`. A client in 30 lines: `klecks_key/example.py`. Without a card: `klecks-key --fake` (green is
+`src/link.rs`. A client in 30 lines: `klecks_key/example.py`. Without a card: `klecks-key --fake` (green is
 background).
 
 ## Finding it

@@ -1,4 +1,4 @@
-"""Keys one frame: `python example.py`. The service must run (`python serve.py --fake` needs no card). See PROTOCOL.md."""
+"""Keys one frame: `python example.py`. The service must run (`klecks-key --fake` needs no card). See PROTOCOL.md."""
 
 import json
 import os

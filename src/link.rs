@@ -46,8 +46,6 @@ pub const BUSY: &str = "busy";
 /// The same client asked for a newer frame before this one began.
 pub const DROPPED: &str = "dropped";
 pub const CANCELLED: &str = "cancelled";
-// The model keeper (next PR) refuses with it.
-#[allow(dead_code)]
 pub const MEMORY: &str = "memory";
 pub const BAD: &str = "bad";
 pub const FAILED: &str = "failed";

@@ -1,5 +1,4 @@
-//! What the service logs, and what it checks of a question before its turn: the twins of the rest of
-//! `tests/test_service.py`.
+//! What the service logs, and what it checks of a question before its turn.
 
 use std::io::{Read, Write};
 

@@ -3,9 +3,6 @@
 //! DaVinci Resolve keeps all the memory it once had and fills the card, so the model finds none. A library in
 //! Resolve that reads this file (resolve-linux-vst has one) makes it give back what it only hoards.
 
-// keeper.rs holds the room for the model next; until then only the tests call it.
-#![allow(dead_code)]
-
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;

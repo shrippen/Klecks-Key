@@ -1,18 +1,17 @@
-"""CorridorKey's own Python, for the tests that need it."""
+"""CorridorKey's installation, for the tests that need the model: the environment the starter of `setup.sh` gives."""
 
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
 
 INSTALL = Path(os.environ.get("CORRIDORKEY_DIR") or Path.home() / ".local/share/klecks/corridorkey")
-PYTHON = INSTALL / ".venv/bin/python"
-LOOP = Path(__file__).parents[1] / "klecks_key"
-ENVIRONMENT = os.environ | {"PYTHONPATH": f"{INSTALL}:{LOOP}", "CORRIDORKEY_DIR": str(INSTALL), "PYTHONDONTWRITEBYTECODE": "1"}
-
-needs_install = pytest.mark.skipif(not PYTHON.exists(), reason="CorridorKey is not set up")
+VENV = INSTALL / ".venv"
+needs_install = pytest.mark.skipif(not (VENV / "pyvenv.cfg").exists(), reason="CorridorKey is not set up")
 
 
-def python(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([PYTHON, *args], capture_output=True, text=True, env=ENVIRONMENT, timeout=300)
+def python_env() -> dict:
+    """What the starter sets: the interpreter's home and CorridorKey's code."""
+    config = (VENV / "pyvenv.cfg").read_text().splitlines()
+    home = next(line.removeprefix("home = ") for line in config if line.startswith("home = "))
+    return {"CORRIDORKEY_DIR": str(INSTALL), "PYTHONHOME": str(Path(home).parent), "PYTHONPATH": str(INSTALL)}

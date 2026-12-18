@@ -1,6 +1,4 @@
 //! The keying service's queue: who gets the card, who is refused, what a hang-up ends (a test keyer, no card).
-//!
-//! The twins of `tests/test_service.py` (the rest is in `checks.rs`).
 
 use std::fs::File;
 use std::io::Write;

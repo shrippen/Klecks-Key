@@ -1,18 +1,18 @@
 """The keying service with the real model: the same key as the plain loop, hints that count, the card given back.
 
-Skipped when CorridorKey is not set up or the card is in use.
+Skipped when CorridorKey is not set up or the card is in use. That a clip is the same bits as the Python keeper's
+was settled once, by `src/keeper/oracle.rs`.
 """
 
+import os
 import signal
 import subprocess
 import time
 
-import link
 import numpy as np
 import pytest
-import service
-from harness import answer, connect
-from install import ENVIRONMENT, LOOP, PYTHON, needs_install, python
+from harness import BIN, SERVICE_VERSION, answer, connect
+from install import needs_install, python_env
 
 pytestmark = needs_install
 
@@ -22,6 +22,7 @@ WINDOW = 8
 SCREEN = (0.05, 0.35, 0.07)
 SUBJECT = (0.45, 0.25, 0.18)
 SAME = 0.02  # the loop's own noise is up to 0.008
+QUIET_S = 5  # after a release the card is kept for the one who asked
 START_S = 600
 NEED_GB = 10  # the model with what others on the card keep
 
@@ -45,7 +46,8 @@ def serving(tmp_path_factory):
     if card_free_gb() < NEED_GB:
         pytest.skip("the card is in use")
     runtime = tmp_path_factory.mktemp("run")
-    proc = subprocess.Popen([PYTHON, LOOP / "serve.py"], env=ENVIRONMENT | {"XDG_RUNTIME_DIR": str(runtime), "XDG_STATE_HOME": str(runtime)})
+    env = os.environ | python_env() | {"XDG_RUNTIME_DIR": str(runtime), "XDG_STATE_HOME": str(runtime)}
+    proc = subprocess.Popen([BIN], env=env)
     path = runtime / "klecks-key" / "key.sock"
     end = time.monotonic() + START_S
     while not path.exists():
@@ -59,7 +61,7 @@ def serving(tmp_path_factory):
 @pytest.fixture
 def client(serving):
     found = connect(serving[0], START_S)
-    assert found.receive()[0]["service"] == link.SERVICE_VERSION
+    assert found.receive()[0]["service"] == SERVICE_VERSION
     yield found
     found.close()
 
@@ -91,7 +93,7 @@ def clip(client, pictures, hint=None, **more) -> list[np.ndarray]:
 def release(client) -> None:
     client.send({"ask": "release", "id": 3})
     assert client.receive()[0]["status"] == "done"
-    time.sleep(service.QUIET_S + 0.2)  # the next job is not refused
+    time.sleep(QUIET_S + 0.2)  # the next job is not refused
 
 
 def test_frame_is_keyed_and_the_next_is_quick(client):
@@ -120,55 +122,6 @@ def card_free_gb() -> float:
         return int(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.split()[0]) / 1024
     except (OSError, subprocess.CalledProcessError):
         return 0
-
-
-# The clip through the plain loop, the model loaded as CorridorKey does: no service, no keeper.
-LOOP_SCRIPT = """
-import os, sys
-from pathlib import Path
-from types import SimpleNamespace
-import numpy as np
-import torch
-import render
-from corridorkey.runtime import InferenceConfig, RuntimePaths, configure_low_vram_inference, load_model
-
-plates = np.load(sys.argv[1])
-count, height, width, _ = plates.shape
-window = int(sys.argv[2])
-model = load_model(RuntimePaths.from_package(Path(os.environ["CORRIDORKEY_DIR"]), None), device=render.DEVICE)
-configure_low_vram_inference(model, InferenceConfig())
-job = {"frames": count, "height": height, "width": width, "window": window, "stride": window // 2}
-keys = np.empty((count, height, width, 4), np.float32)
-
-
-def put(item):
-    frame, foreground, alpha = item
-    keys[frame] = np.concatenate([foreground, alpha], axis=2)
-
-
-feed = iter(plates)
-with torch.no_grad():
-    render.Loop(job, model, SimpleNamespace(get=lambda: next(feed)), SimpleNamespace(put=put)).run()
-np.save(sys.argv[3], keys)
-"""
-
-
-def rendered(pictures, folder) -> np.ndarray:
-    plates, keys = folder / "plates.npy", folder / "keys.npy"
-    np.save(plates, np.stack(pictures))
-    done = python("-c", LOOP_SCRIPT, str(plates), str(WINDOW), str(keys))
-    assert done.returncode == 0, done.stderr
-    return np.load(keys)
-
-
-def test_clip_is_what_the_loop_makes(client, tmp_path):
-    pictures = plates()
-    served = np.stack(clip(client, pictures))
-    release(client)
-
-    apart = np.abs(served - rendered(pictures, tmp_path))
-    print(f"service against the loop: alpha {apart[..., 3].max():.4f}, foreground {apart[..., :3].max():.4f}")
-    assert apart.max() < SAME
 
 
 def test_hints_on_every_frame_of_a_clip(client):
